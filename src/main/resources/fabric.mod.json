@@ -9,6 +9,7 @@
     "client": [
   "com.example.seeinvisible.SeeInvisibleClient",
   "com.example.seeinvisible.AuctionHighlighter",
+      "com.example.seeinvisible.AutoTrader",
       "com.example.autoswap.AutoSwapClient"
 ]
   },
