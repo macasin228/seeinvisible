@@ -7,9 +7,10 @@
   "environment": "client",
   "entrypoints": {
     "client": [
-      "com.example.seeinvisible.SeeInvisibleClient",
-      "com.example.seeinvisible.AuctionHighlighter"
-    ]
+  "com.example.seeinvisible.SeeInvisibleClient",
+  "com.example.seeinvisible.AuctionHighlighter",
+      "com.example.autoswap.AutoSwapClient"
+]
   },
   "mixins": ["seeinvisible.mixins.json"],
   "depends": {
