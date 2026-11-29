@@ -17,18 +17,24 @@ import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.List;
 import java.util.Locale;
 import java.util.function.Predicate;
 
 /**
- * AutoSwap: по нажатию клавиши (по умолчанию R) перекладывает в левую руку
- * самый приоритетный предмет из инвентаря (слоты 0-35).
- * Над хотбаром показываются сообщения о том, что происходит (для диагностики).
+ * AutoSwap v2.
+ *
+ * R  - переключает левую руку между ТОТЕМОМ и ВТОРЫМ предметом (сфера / кристалл):
+ *        в руке тотем      -> берём второй предмет
+ *        в руке второй     -> берём тотем
+ *        в руке другое/пусто -> берём тотем (если нет, то второй предмет)
+ * G  - включает/выключает авто-возврат: когда тотем сломался (сработал) и левая рука
+ *      опустела, мод сам возвращает в руку второй предмет (если его нет, берёт новый тотем).
  */
 public class AutoSwapClient implements ClientModInitializer {
 
-    /** Пауза между действиями в тиках (при зажатой клавише). */
+    // ============ НАСТРОЙКИ ============
+
+    /** Пауза между действиями в тиках. */
     private static final int COOLDOWN_TICKS = 3;
 
     /** Через сколько тиков проверить, что сервер принял обмен. */
@@ -37,43 +43,60 @@ public class AutoSwapClient implements ClientModInitializer {
     /** Кнопка 40 в режиме SWAP = обмен с левой рукой. */
     private static final int OFFHAND_BUTTON = 40;
 
+    /** После сработавшего тотема сначала вернуть второй предмет (true) или сразу новый тотем (false). */
+    private static final boolean RETURN_TO_SECOND_AFTER_POP = true;
+
+    /** ПЕРВЫЙ предмет: тотем бессмертия. */
+    public static final Predicate<ItemStack> TOTEM = stack -> stack.isOf(Items.TOTEM_OF_UNDYING);
+
     /**
-     * СПИСОК ПРИОРИТЕТОВ: чем выше в списке, тем важнее предмет.
-     * Примеры замены:
-     *   nameContains("сфера")
+     * ВТОРОЙ предмет (сфера на сервере или кристалл). Подмените под себя:
+     *   nameContains("сфера")                                            - по названию
      *   stack -> stack.isOf(Items.PLAYER_HEAD) && nameContains("сфера").test(stack)
-     *   loreContains("Урон")
+     *   loreContains("текст из описания")                                - по описанию
      */
-    public static final List<Predicate<ItemStack>> PRIORITY = List.of(
-            stack -> stack.isOf(Items.TOTEM_OF_UNDYING),   // 1 приоритет: тотем
-            stack -> stack.isOf(Items.END_CRYSTAL)         // 2 приоритет: кристалл
-    );
+    public static final Predicate<ItemStack> SECOND =
+            stack -> stack.isOf(Items.END_CRYSTAL) || nameContains("сфера").test(stack);
+
+    // ===================================
+
+    private static boolean autoReturn = true;
+    private static boolean wasTotem = false;
+    private static boolean pendingReturn = false;
 
     private static int cooldown = 0;
     private static int verifyIn = 0;
+    private static int ticksSinceSwap = 1000;
     private static Item expectedItem = null;
 
     @Override
     public void onInitializeClient() {
         KeyBinding swapKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Взять предмет в левую руку",
+                "Переключить тотем / сферу",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_R,
                 "AutoSwap"));
 
+        KeyBinding autoKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "Авто-возврат после тотема (вкл/выкл)",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_G,
+                "AutoSwap"));
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            ClientPlayerEntity player = client.player;
+
             if (cooldown > 0) {
                 cooldown--;
             }
+            if (ticksSinceSwap < 1000) {
+                ticksSinceSwap++;
+            }
 
-            // Проверяем, что сервер принял обмен.
-            if (verifyIn > 0) {
-                verifyIn--;
-                if (verifyIn == 0 && client.player != null && expectedItem != null) {
-                    if (!client.player.getOffHandStack().isOf(expectedItem)) {
-                        say(client.player, "AutoSwap: сервер не принял обмен");
-                    }
-                    expectedItem = null;
+            while (autoKey.wasPressed()) {
+                autoReturn = !autoReturn;
+                if (player != null) {
+                    say(player, "AutoSwap: авто-возврат после тотема " + (autoReturn ? "ВКЛ" : "ВЫКЛ"));
                 }
             }
 
@@ -83,61 +106,127 @@ public class AutoSwapClient implements ClientModInitializer {
             }
             pressed |= swapKey.isPressed();
 
-            if (!pressed || cooldown > 0) {
-                return;
-            }
-            if (client.player == null || client.currentScreen != null) {
+            if (player == null) {
+                wasTotem = false;
+                pendingReturn = false;
                 return;
             }
 
-            trySwap(client);
-            cooldown = COOLDOWN_TICKS;
+            // Проверка, что сервер принял наш обмен.
+            if (verifyIn > 0) {
+                verifyIn--;
+                if (verifyIn == 0 && expectedItem != null) {
+                    if (!player.getOffHandStack().isOf(expectedItem)) {
+                        say(player, "AutoSwap: сервер не принял обмен");
+                    }
+                    expectedItem = null;
+                }
+            }
+
+            // Тотем сработал: раньше он был в левой руке, теперь рука пуста (и это не наш обмен).
+            boolean totemNow = TOTEM.test(player.getOffHandStack());
+            if (autoReturn && wasTotem && !totemNow
+                    && player.getOffHandStack().isEmpty()
+                    && ticksSinceSwap > 15
+                    && player.isAlive()) {
+                pendingReturn = true;
+            }
+            wasTotem = totemNow;
+
+            if (client.currentScreen != null || cooldown > 0) {
+                return;
+            }
+
+            if (pendingReturn) {
+                pendingReturn = false;
+                returnAfterPop(client);
+                cooldown = COOLDOWN_TICKS;
+                return;
+            }
+
+            if (pressed) {
+                toggleSwap(client);
+                cooldown = COOLDOWN_TICKS;
+            }
         });
     }
 
-    private static void trySwap(MinecraftClient client) {
+    /** R: переключение тотем <-> второй предмет. */
+    private static void toggleSwap(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
         if (player == null || client.interactionManager == null) {
             return;
         }
 
-        PlayerInventory inventory = player.getInventory();
+        ItemStack offhand = player.getOffHandStack();
 
-        int offhandRank = rank(player.getOffHandStack());
-        if (offhandRank == 0) {
-            say(player, "AutoSwap: в левой руке уже лучший предмет");
-            return;
-        }
-
-        int bestRank = offhandRank;
-        int bestInventoryIndex = -1;
-        for (int i = 0; i < 36; i++) {
-            int r = rank(inventory.getStack(i));
-            if (r < bestRank) {
-                bestRank = r;
-                bestInventoryIndex = i;
-                if (r == 0) {
-                    break;
-                }
+        if (TOTEM.test(offhand)) {
+            if (!equip(client, SECOND, "беру второй предмет")) {
+                say(player, "AutoSwap: второго предмета (сфера/кристалл) нет в инвентаре");
+            }
+        } else if (SECOND.test(offhand)) {
+            if (!equip(client, TOTEM, "беру тотем")) {
+                say(player, "AutoSwap: тотема нет в инвентаре");
+            }
+        } else {
+            if (!equip(client, TOTEM, "беру тотем") && !equip(client, SECOND, "беру второй предмет")) {
+                say(player, "AutoSwap: нет ни тотема, ни второго предмета в инвентаре");
             }
         }
-        if (bestInventoryIndex < 0) {
-            say(player, "AutoSwap: подходящий предмет не найден в инвентаре");
+    }
+
+    /** Авто-возврат после сработавшего тотема. */
+    private static void returnAfterPop(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+        if (player == null || client.interactionManager == null) {
+            return;
+        }
+        if (!player.getOffHandStack().isEmpty()) {
             return;
         }
 
-        ItemStack found = inventory.getStack(bestInventoryIndex);
-        say(player, "AutoSwap: перекладываю " + found.getName().getString());
+        boolean done;
+        if (RETURN_TO_SECOND_AFTER_POP) {
+            done = equip(client, SECOND, "тотем сработал, возвращаю второй предмет")
+                    || equip(client, TOTEM, "тотем сработал, беру новый тотем");
+        } else {
+            done = equip(client, TOTEM, "тотем сработал, беру новый тотем")
+                    || equip(client, SECOND, "тотем сработал, возвращаю второй предмет");
+        }
+        if (!done) {
+            say(player, "AutoSwap: тотем сработал, но заменить нечем");
+        }
+    }
 
-        expectedItem = found.getItem();
-        verifyIn = VERIFY_TICKS;
+    /** Находит в слотах 0-35 первый подходящий предмет и меняет его с левой рукой. */
+    private static boolean equip(MinecraftClient client, Predicate<ItemStack> wanted, String reason) {
+        ClientPlayerEntity player = client.player;
+        if (player == null || client.interactionManager == null) {
+            return false;
+        }
 
-        client.interactionManager.clickSlot(
-                player.playerScreenHandler.syncId,
-                toScreenSlot(bestInventoryIndex),
-                OFFHAND_BUTTON,
-                SlotActionType.SWAP,
-                player);
+        PlayerInventory inventory = player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = inventory.getStack(i);
+            if (stack.isEmpty() || !wanted.test(stack)) {
+                continue;
+            }
+
+            say(player, "AutoSwap: " + reason + " (" + stack.getName().getString() + ")");
+
+            expectedItem = stack.getItem();
+            verifyIn = VERIFY_TICKS;
+            ticksSinceSwap = 0;
+
+            client.interactionManager.clickSlot(
+                    player.playerScreenHandler.syncId,
+                    toScreenSlot(i),
+                    OFFHAND_BUTTON,
+                    SlotActionType.SWAP,
+                    player);
+            return true;
+        }
+        return false;
     }
 
     private static void say(ClientPlayerEntity player, String message) {
@@ -147,19 +236,6 @@ public class AutoSwapClient implements ClientModInitializer {
     /** Индекс в инвентаре (0-8 хотбар, 9-35 основной) -> номер слота в окне инвентаря. */
     private static int toScreenSlot(int inventoryIndex) {
         return inventoryIndex < 9 ? 36 + inventoryIndex : inventoryIndex;
-    }
-
-    /** Приоритет предмета: 0 = самый важный; Integer.MAX_VALUE = не подходит. */
-    private static int rank(ItemStack stack) {
-        if (stack.isEmpty()) {
-            return Integer.MAX_VALUE;
-        }
-        for (int i = 0; i < PRIORITY.size(); i++) {
-            if (PRIORITY.get(i).test(stack)) {
-                return i;
-            }
-        }
-        return Integer.MAX_VALUE;
     }
 
     /** Предмет, в названии которого есть текст (без учёта регистра). */
