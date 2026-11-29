@@ -121,12 +121,14 @@ public class AutoSwapClient implements ClientModInitializer {
         String mainName = hasTalisman ? "талисмана" : "тотема";
 
         if (main.test(offhand)) {
-            if (!equip(client, SPHERE)) {
-                say(player, "AutoSwap: сферы нет в инвентаре");
+            // В руке талисман/тотем: берём сферу, а если сфер нет, то другой такой же предмет.
+            if (!equip(client, SPHERE) && !equip(client, main)) {
+                say(player, "AutoSwap: нет сферы и нет второго предмета для обмена");
             }
         } else if (SPHERE.test(offhand)) {
-            if (!equip(client, main)) {
-                say(player, "AutoSwap: " + mainName + " нет в инвентаре");
+            // В руке сфера: берём талисман/тотем, а если их нет, то другую сферу.
+            if (!equip(client, main) && !equip(client, SPHERE)) {
+                say(player, "AutoSwap: нет " + mainName + " и второй сферы в инвентаре");
             }
         } else {
             if (!equip(client, main) && !equip(client, SPHERE)) {
