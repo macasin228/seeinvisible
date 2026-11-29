@@ -2,11 +2,14 @@
   "schemaVersion": 1,
   "id": "seeinvisible",
   "version": "${version}",
-  "name": "See Invisible Players",
-  "description": "Показывает невидимых игроков. Переключение клавишей V.",
+  "name": "See Invisible + Auction Highlighter",
+  "description": "Показывает невидимых игроков (V) и подсвечивает дешёвые лоты на аукционе (H, J).",
   "environment": "client",
   "entrypoints": {
-    "client": ["com.example.seeinvisible.SeeInvisibleClient"]
+    "client": [
+      "com.example.seeinvisible.SeeInvisibleClient",
+      "com.example.seeinvisible.AuctionHighlighter"
+    ]
   },
   "mixins": ["seeinvisible.mixins.json"],
   "depends": {
