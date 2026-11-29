@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "com.example.seeinvisible.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["LivingEntityRendererMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

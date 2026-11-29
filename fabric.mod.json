@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "seeinvisible",
+  "version": "${version}",
+  "name": "See Invisible Players",
+  "description": "Показывает невидимых игроков. Переключение клавишей V.",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.example.seeinvisible.SeeInvisibleClient"]
+  },
+  "mixins": ["seeinvisible.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.16.10",
+    "minecraft": "~1.21.4",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
