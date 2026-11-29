@@ -21,13 +21,17 @@ import java.util.Locale;
 import java.util.function.Predicate;
 
 /**
- * AutoSwap v3: по нажатию R переключает левую руку ТОЛЬКО между тотемом и сферой.
+ * AutoSwap v4: клавиша R переключает левую руку между "основным" предметом и СФЕРОЙ.
  *
- *   в левой руке тотем      -> берём сферу
- *   в левой руке сфера      -> берём тотем
- *   в левой руке другое/пусто -> берём тотем (если нет, то сферу)
+ * Основной предмет:
+ *   - если в инвентаре (или уже в левой руке) есть ТАЛИСМАН, то основной это талисман,
+ *     а обычный тотем полностью игнорируется (не перемешивается);
+ *   - если талисмана нет, основной это обычный тотем бессмертия.
  *
- * Больше ничего мод не делает: никакого авто-возврата и других предметов.
+ * Что делает R:
+ *   в руке основной предмет -> берём сферу
+ *   в руке сфера            -> берём основной предмет
+ *   в руке другое / пусто   -> берём основной предмет (если нет, то сферу)
  */
 public class AutoSwapClient implements ClientModInitializer {
 
@@ -37,16 +41,20 @@ public class AutoSwapClient implements ClientModInitializer {
     private static final int VERIFY_TICKS = 10;
     private static final int OFFHAND_BUTTON = 40;
 
-    /** Тотем бессмертия. */
-    public static final Predicate<ItemStack> TOTEM = stack -> stack.isOf(Items.TOTEM_OF_UNDYING);
+    /** Талисман: предмет, в названии которого есть слово "талисман". */
+    public static final Predicate<ItemStack> TALISMAN = nameContains("талисман");
 
-    /**
-     * Сфера: любой предмет, в названии которого есть слово "сфера".
-     * Если у сферы на сервере другое название, поменяйте текст ниже. Другие варианты:
-     *   stack -> stack.isOf(Items.PLAYER_HEAD) && nameContains("сфера").test(stack)
-     *   loreContains("текст из описания")
-     */
-    public static final Predicate<ItemStack> SPHERE = nameContains("сфера");
+    /** Обычный тотем бессмертия (не талисман). */
+    public static final Predicate<ItemStack> PLAIN_TOTEM =
+            stack -> stack.isOf(Items.TOTEM_OF_UNDYING) && !TALISMAN.test(stack);
+
+    /** Сфера: предмет, в названии которого есть слово "сфера". */
+    public static final Predicate<ItemStack> SPHERE =
+            stack -> nameContains("сфера").test(stack) && !TALISMAN.test(stack);
+
+    // Если названия на сервере другие, меняйте слова выше. Другие варианты проверки:
+    //   stack -> stack.isOf(Items.PLAYER_HEAD) && nameContains("сфера").test(stack)
+    //   loreContains("текст из описания")
 
     // ===================================
 
@@ -57,7 +65,7 @@ public class AutoSwapClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         KeyBinding swapKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Переключить тотем / сферу",
+                "Переключить талисман / сферу",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_R,
                 "AutoSwap"));
@@ -107,22 +115,38 @@ public class AutoSwapClient implements ClientModInitializer {
 
         ItemStack offhand = player.getOffHandStack();
 
-        if (TOTEM.test(offhand)) {
+        // Есть ли талисман (в левой руке или в инвентаре)? Тогда основной предмет это талисман.
+        boolean hasTalisman = TALISMAN.test(offhand) || findSlot(player.getInventory(), TALISMAN) >= 0;
+        Predicate<ItemStack> main = hasTalisman ? TALISMAN : PLAIN_TOTEM;
+        String mainName = hasTalisman ? "талисмана" : "тотема";
+
+        if (main.test(offhand)) {
             if (!equip(client, SPHERE)) {
                 say(player, "AutoSwap: сферы нет в инвентаре");
             }
         } else if (SPHERE.test(offhand)) {
-            if (!equip(client, TOTEM)) {
-                say(player, "AutoSwap: тотема нет в инвентаре");
+            if (!equip(client, main)) {
+                say(player, "AutoSwap: " + mainName + " нет в инвентаре");
             }
         } else {
-            if (!equip(client, TOTEM) && !equip(client, SPHERE)) {
-                say(player, "AutoSwap: нет ни тотема, ни сферы в инвентаре");
+            if (!equip(client, main) && !equip(client, SPHERE)) {
+                say(player, "AutoSwap: нет ни " + mainName + ", ни сферы в инвентаре");
             }
         }
     }
 
-    /** Находит в слотах 0-35 первый подходящий предмет и меняет его с левой рукой. */
+    /** Индекс первого подходящего предмета в слотах 0-35 или -1. */
+    private static int findSlot(PlayerInventory inventory, Predicate<ItemStack> wanted) {
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = inventory.getStack(i);
+            if (!stack.isEmpty() && wanted.test(stack)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Находит подходящий предмет в слотах 0-35 и меняет его с левой рукой. */
     private static boolean equip(MinecraftClient client, Predicate<ItemStack> wanted) {
         ClientPlayerEntity player = client.player;
         if (player == null || client.interactionManager == null) {
@@ -130,26 +154,24 @@ public class AutoSwapClient implements ClientModInitializer {
         }
 
         PlayerInventory inventory = player.getInventory();
-        for (int i = 0; i < 36; i++) {
-            ItemStack stack = inventory.getStack(i);
-            if (stack.isEmpty() || !wanted.test(stack)) {
-                continue;
-            }
-
-            say(player, "AutoSwap: беру " + stack.getName().getString());
-
-            expectedItem = stack.getItem();
-            verifyIn = VERIFY_TICKS;
-
-            client.interactionManager.clickSlot(
-                    player.playerScreenHandler.syncId,
-                    toScreenSlot(i),
-                    OFFHAND_BUTTON,
-                    SlotActionType.SWAP,
-                    player);
-            return true;
+        int index = findSlot(inventory, wanted);
+        if (index < 0) {
+            return false;
         }
-        return false;
+
+        ItemStack stack = inventory.getStack(index);
+        say(player, "AutoSwap: беру " + stack.getName().getString());
+
+        expectedItem = stack.getItem();
+        verifyIn = VERIFY_TICKS;
+
+        client.interactionManager.clickSlot(
+                player.playerScreenHandler.syncId,
+                toScreenSlot(index),
+                OFFHAND_BUTTON,
+                SlotActionType.SWAP,
+                player);
+        return true;
     }
 
     private static void say(ClientPlayerEntity player, String message) {
