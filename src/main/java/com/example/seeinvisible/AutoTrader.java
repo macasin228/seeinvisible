@@ -54,8 +54,20 @@ public class AutoTrader implements ClientModInitializer {
     /** Как часто обновлять аукцион (в тиках: 10 тиков = 0,5 секунды). */
     private static final int REFRESH_INTERVAL = 10;
 
-    /** Пауза между кликами (в тиках, 1 тик = 0,05 секунды). */
+    /** Пауза между кликами при продаже (в тиках, 1 тик = 0,05 секунды, 20 тиков = 1 секунда). */
     private static final int ACTION_DELAY = 2;
+
+    /**
+     * ПОКУПКА: пауза между тем, как мод нашёл лот, и кликом по нему (в тиках).
+     * Если сервер пишет "не так быстро", увеличьте это число (20 = 1 секунда).
+     */
+    private static final int BUY_DELAY = 10;
+
+    /** ПОКУПКА: пауза перед нажатием кнопки подтверждения (в тиках). */
+    private static final int CONFIRM_DELAY = 6;
+
+    /** ПОКУПКА: пауза после покупки перед следующим действием (в тиках). */
+    private static final int AFTER_BUY_DELAY = 20;
 
     /** Слова в названии кнопки подтверждения покупки (нижний регистр). */
     private static final List<String> CONFIRM_WORDS = List.of("подтверд", "купить", "confirm", "buy");
@@ -65,7 +77,7 @@ public class AutoTrader implements ClientModInitializer {
 
     // ===================================
 
-    private enum State { IDLE, WAIT_CONFIRM, WAIT_RESULT, SELL_MOVE, SELL_SELECT, SELL_SEND }
+    private enum State { IDLE, PRE_BUY, WAIT_CONFIRM, WAIT_RESULT, SELL_MOVE, SELL_SELECT, SELL_SEND }
 
     private static boolean autoBuy = false;
     private static boolean autoSell = false;
@@ -76,6 +88,7 @@ public class AutoTrader implements ClientModInitializer {
     private static int idleTicks = 0;
     private static int purchases = 0;
     private static boolean needRefresh = false;
+    private static boolean confirmReady = false;
 
     private static Item boughtItem = null;
     private static long paidPrice = 0;
@@ -149,15 +162,9 @@ public class AutoTrader implements ClientModInitializer {
                             return;
                         }
 
-                        before = snapshot(player.getInventory());
-                        boughtItem = target.getStack().getItem();
-                        paidPrice = AuctionHighlighter.parsePrice(target.getStack());
-                        lotSyncId = handler.syncId;
-                        say(player, "Авто-покупка: беру " + target.getStack().getName().getString() + " за " + paidPrice);
-                        client.interactionManager.clickSlot(handler.syncId, target.id, 0, SlotActionType.PICKUP, player);
-                        state = State.WAIT_CONFIRM;
-                        waitCount = 0;
-                        timer = 1;
+                        // Нашли лот: ждём BUY_DELAY тиков и только потом покупаем.
+                        state = State.PRE_BUY;
+                        timer = BUY_DELAY;
                     } else if (AUTO_REOPEN) {
                         idleTicks++;
                         if (idleTicks >= REOPEN_INTERVAL) {
@@ -167,6 +174,31 @@ public class AutoTrader implements ClientModInitializer {
                     }
                 }
 
+                case PRE_BUY -> {
+                    if (!(client.currentScreen instanceof HandledScreen<?>)) {
+                        state = State.IDLE;
+                        return;
+                    }
+                    HandledScreen<?> screen = (HandledScreen<?>) client.currentScreen;
+                    ScreenHandler handler = screen.getScreenHandler();
+                    Slot target = pickCheapest(handler);
+                    if (target == null) {
+                        state = State.IDLE;
+                        return;
+                    }
+
+                    before = snapshot(player.getInventory());
+                    boughtItem = target.getStack().getItem();
+                    paidPrice = AuctionHighlighter.parsePrice(target.getStack());
+                    lotSyncId = handler.syncId;
+                    say(player, "Авто-покупка: беру " + target.getStack().getName().getString() + " за " + paidPrice);
+                    client.interactionManager.clickSlot(handler.syncId, target.id, 0, SlotActionType.PICKUP, player);
+                    state = State.WAIT_CONFIRM;
+                    waitCount = 0;
+                    confirmReady = false;
+                    timer = 2;
+                }
+
                 case WAIT_CONFIRM -> {
                     waitCount++;
                     if (client.currentScreen instanceof HandledScreen<?> screen) {
@@ -174,16 +206,23 @@ public class AutoTrader implements ClientModInitializer {
                         if (handler.syncId != lotSyncId) {
                             Slot confirm = findConfirm(handler);
                             if (confirm != null) {
+                                if (!confirmReady) {
+                                    // Окно подтверждения появилось: ждём CONFIRM_DELAY тиков.
+                                    confirmReady = true;
+                                    timer = CONFIRM_DELAY;
+                                    return;
+                                }
                                 // Подтверждение нажимается автоматически, без вашего участия.
                                 client.interactionManager.clickSlot(handler.syncId, confirm.id, 0, SlotActionType.PICKUP, player);
+                                confirmReady = false;
                                 state = State.WAIT_RESULT;
                                 waitCount = 0;
-                                timer = 1;
+                                timer = 2;
                                 return;
                             }
                         }
                     }
-                    if (waitCount >= 8) {
+                    if (waitCount >= 20) {
                         // Окна подтверждения нет (или кнопка не найдена): ждём результат.
                         state = State.WAIT_RESULT;
                         waitCount = 0;
@@ -205,7 +244,7 @@ public class AutoTrader implements ClientModInitializer {
                             timer = ACTION_DELAY;
                         } else {
                             state = State.IDLE;
-                            timer = ACTION_DELAY;
+                            timer = AFTER_BUY_DELAY;
                         }
                         return;
                     }
@@ -252,7 +291,7 @@ public class AutoTrader implements ClientModInitializer {
                     say(player, "Авто-продажа: выставляю за " + sellPrice);
                     player.networkHandler.sendChatCommand(String.format(Locale.ROOT, SELL_COMMAND, sellPrice));
                     state = State.IDLE;
-                    timer = 10;
+                    timer = AFTER_BUY_DELAY;
                 }
             }
         });
