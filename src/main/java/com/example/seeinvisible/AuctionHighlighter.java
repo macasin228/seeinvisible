@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Подсвечивает ОДИН самый дешёвый лот в открытом аукционе.
@@ -80,8 +81,20 @@ public class AuctionHighlighter implements ClientModInitializer {
         return -1;
     }
 
-    /** Возвращает множество из ОДНОЙ ячейки: самого дешёвого лота (или пустое, если лотов нет). */
+    /**
+     * Самый дешёвый лот для подсветки. Если в меню авто-покупки (правый Ctrl) что-то выбрано,
+     * подсвечивается самый дешёвый среди выбранных, иначе самый дешёвый из всех.
+     */
     public static Set<Slot> findCheapest(List<Slot> slots) {
+        Predicate<ItemStack> filter = null;
+        if (AutoBuyConfig.hasSelection() || AutoBuyConfig.buyAll) {
+            filter = AutoBuyConfig::allows;
+        }
+        return findCheapest(slots, filter);
+    }
+
+    /** Возвращает множество из ОДНОЙ ячейки: самого дешёвого лота, прошедшего фильтр (filter = null: любой). */
+    public static Set<Slot> findCheapest(List<Slot> slots, Predicate<ItemStack> filter) {
         Set<Slot> result = new HashSet<>();
         Slot best = null;
         double bestValue = Double.MAX_VALUE;
@@ -92,6 +105,9 @@ public class AuctionHighlighter implements ClientModInitializer {
             }
             ItemStack stack = slot.getStack();
             if (stack.isEmpty()) {
+                continue;
+            }
+            if (filter != null && !filter.test(stack)) {
                 continue;
             }
             long price = parsePrice(stack);
