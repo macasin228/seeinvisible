@@ -32,8 +32,8 @@ public abstract class HandledScreenMixin {
         for (Slot slot : cheap) {
             int sx = this.x + slot.x;
             int sy = this.y + slot.y;
-            context.fill(sx, sy, sx + 16, sy + 16, 0x6600FF00);
-            context.drawBorder(sx - 1, sy - 1, 18, 18, 0xFF00FF00);
+            context.fill(sx, sy, sx + 16, sy + 16, AuctionHighlighter.FILL_COLOR);
+            context.drawBorder(sx - 1, sy - 1, 18, 18, AuctionHighlighter.BORDER_COLOR);
         }
         context.getMatrices().pop();
     }
