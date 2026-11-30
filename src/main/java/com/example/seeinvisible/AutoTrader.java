@@ -316,6 +316,16 @@ public class AutoTrader implements ClientModInitializer {
         }
     }
 
+    /** Включена ли авто-продажа (используется ClickGUI). */
+    public static boolean isAutoSell() {
+        return autoSell;
+    }
+
+    /** Включает или выключает авто-продажу (используется ClickGUI). */
+    public static void setAutoSell(boolean value) {
+        autoSell = value;
+    }
+
     /** Обновление аукциона: нажимает кнопку "Обновить", а если её нет, заново открывает /ah. */
     private static void refresh(ScreenHandler handler, MinecraftClient client, ClientPlayerEntity player) {
         Slot button = findByName(handler, REFRESH_WORDS);
