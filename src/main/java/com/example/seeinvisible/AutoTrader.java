@@ -100,9 +100,19 @@ public class AutoTrader implements ClientModInitializer {
                 "Авто-покупка (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_B, "See Invisible"));
         KeyBinding sellKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "Авто-продажа +20% (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_N, "See Invisible"));
+        KeyBinding menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "Меню: какие предметы покупать", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_CONTROL, "See Invisible"));
+
+        AutoBuyConfig.load();
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             ClientPlayerEntity player = client.player;
+
+            while (menuKey.wasPressed()) {
+                if (player != null && client.currentScreen == null) {
+                    client.setScreen(new AutoBuyMenuScreen());
+                }
+            }
 
             while (buyKey.wasPressed()) {
                 autoBuy = !autoBuy;
@@ -114,7 +124,11 @@ public class AutoTrader implements ClientModInitializer {
                     timer = 0;
                 }
                 if (player != null) {
-                    say(player, "Авто-покупка: " + (autoBuy ? "ВКЛ" : "ВЫКЛ"));
+                    String message = "Авто-покупка: " + (autoBuy ? "ВКЛ" : "ВЫКЛ");
+                    if (autoBuy && !AutoBuyConfig.buyAll && !AutoBuyConfig.hasSelection()) {
+                        message += " (выберите предметы: правый Ctrl)";
+                    }
+                    say(player, message);
                 }
             }
             while (sellKey.wasPressed()) {
@@ -303,9 +317,9 @@ public class AutoTrader implements ClientModInitializer {
         }
     }
 
-    /** Самый дешёвый лот (тот же, что подсвечивает AuctionHighlighter). Без ограничений по цене. */
+    /** Самый дешёвый лот среди разрешённых в меню (правый Ctrl). Без ограничений по цене. */
     private static Slot pickCheapest(ScreenHandler handler) {
-        Set<Slot> cheap = AuctionHighlighter.findCheapest(handler.slots);
+        Set<Slot> cheap = AuctionHighlighter.findCheapest(handler.slots, AutoBuyConfig::allows);
         for (Slot slot : cheap) {
             return slot;
         }
