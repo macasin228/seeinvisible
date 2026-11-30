@@ -100,19 +100,11 @@ public class AutoTrader implements ClientModInitializer {
                 "Авто-покупка (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_B, "See Invisible"));
         KeyBinding sellKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "Авто-продажа +20% (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_N, "See Invisible"));
-        KeyBinding menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Меню: какие предметы покупать", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_CONTROL, "See Invisible"));
 
         AutoBuyConfig.load();
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             ClientPlayerEntity player = client.player;
-
-            while (menuKey.wasPressed()) {
-                if (player != null && client.currentScreen == null) {
-                    client.setScreen(new AutoBuyMenuScreen());
-                }
-            }
 
             while (buyKey.wasPressed()) {
                 autoBuy = !autoBuy;
@@ -126,7 +118,7 @@ public class AutoTrader implements ClientModInitializer {
                 if (player != null) {
                     String message = "Авто-покупка: " + (autoBuy ? "ВКЛ" : "ВЫКЛ");
                     if (autoBuy && !AutoBuyConfig.buyAll && !AutoBuyConfig.hasSelection()) {
-                        message += " (выберите предметы: правый Ctrl)";
+                        message += " (правый Ctrl -> Настроить AutoBuy GUI -> Выбор предметов)";
                     }
                     say(player, message);
                 }
@@ -305,6 +297,23 @@ public class AutoTrader implements ClientModInitializer {
                 }
             }
         });
+    }
+
+    /** Включена ли авто-покупка (используется ClickGUI). */
+    public static boolean isAutoBuy() {
+        return autoBuy;
+    }
+
+    /** Включает или выключает авто-покупку (используется ClickGUI). */
+    public static void setAutoBuy(boolean value) {
+        autoBuy = value;
+        if (value) {
+            purchases = 0;
+            idleTicks = 0;
+            needRefresh = true;
+            state = State.IDLE;
+            timer = 0;
+        }
     }
 
     /** Обновление аукциона: нажимает кнопку "Обновить", а если её нет, заново открывает /ah. */
