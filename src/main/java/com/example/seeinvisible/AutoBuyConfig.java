@@ -1,10 +1,7 @@
 package com.example.seeinvisible;
 
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.Identifier;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -21,15 +18,15 @@ import java.util.Set;
  *
  * Лот разрешён к покупке, если:
  *   - включено "Покупать всё", ИЛИ
- *   - его предмет выбран в меню, ИЛИ
- *   - в его названии есть одно из слов из поля "Слова в названии".
+ *   - он подходит под один из выбранных в меню пунктов (FunTimeCatalog), ИЛИ
+ *   - в его названии есть одно из ваших слов из поля "Свои слова в названии".
  */
 public final class AutoBuyConfig {
 
-    /** Выбранные в меню предметы. */
-    public static final Set<Item> items = new LinkedHashSet<>();
+    /** id выбранных в меню пунктов (см. FunTimeCatalog). */
+    public static final Set<String> selected = new LinkedHashSet<>();
 
-    /** Слова в названии лота (нижний регистр). Нужны для особых предметов сервера: талисман, сфера и т.д. */
+    /** Свои слова в названии лота (нижний регистр). */
     public static final List<String> keywords = new ArrayList<>();
 
     /** Покупать любые предметы. */
@@ -42,7 +39,21 @@ public final class AutoBuyConfig {
     }
 
     public static boolean hasSelection() {
-        return !items.isEmpty() || !keywords.isEmpty();
+        return !selected.isEmpty() || !keywords.isEmpty();
+    }
+
+    public static boolean isSelected(String id) {
+        return selected.contains(id);
+    }
+
+    public static void toggle(String id) {
+        if (!selected.remove(id)) {
+            selected.add(id);
+        }
+    }
+
+    public static void clearSelection() {
+        selected.clear();
     }
 
     /** Можно ли покупать этот лот. */
@@ -50,8 +61,11 @@ public final class AutoBuyConfig {
         if (buyAll) {
             return true;
         }
-        if (items.contains(stack.getItem())) {
-            return true;
+        for (String id : selected) {
+            FunTimeCatalog.Entry entry = FunTimeCatalog.byId(id);
+            if (entry != null && entry.matcher().test(stack)) {
+                return true;
+            }
         }
         if (!keywords.isEmpty()) {
             String name = stack.getName().getString().toLowerCase(Locale.ROOT);
@@ -62,16 +76,6 @@ public final class AutoBuyConfig {
             }
         }
         return false;
-    }
-
-    public static void toggle(Item item) {
-        if (!items.remove(item)) {
-            items.add(item);
-        }
-    }
-
-    public static void clearItems() {
-        items.clear();
     }
 
     /** Разбирает строку "талисман, сфера" в список слов. */
@@ -86,7 +90,7 @@ public final class AutoBuyConfig {
     }
 
     public static void load() {
-        items.clear();
+        selected.clear();
         keywords.clear();
         buyAll = false;
 
@@ -100,10 +104,10 @@ public final class AutoBuyConfig {
                     buyAll = line.substring("buyAll=".length()).equals("true");
                 } else if (line.startsWith("keywords=")) {
                     setKeywords(line.substring("keywords=".length()));
-                } else if (line.startsWith("item=")) {
-                    Identifier id = Identifier.tryParse(line.substring("item=".length()));
-                    if (id != null && Registries.ITEM.containsId(id)) {
-                        items.add(Registries.ITEM.get(id));
+                } else if (line.startsWith("entry=")) {
+                    String id = line.substring("entry=".length());
+                    if (FunTimeCatalog.byId(id) != null) {
+                        selected.add(id);
                     }
                 }
             }
@@ -116,8 +120,8 @@ public final class AutoBuyConfig {
         List<String> lines = new ArrayList<>();
         lines.add("buyAll=" + buyAll);
         lines.add("keywords=" + String.join(", ", keywords));
-        for (Item item : items) {
-            lines.add("item=" + Registries.ITEM.getId(item));
+        for (String id : selected) {
+            lines.add("entry=" + id);
         }
         try {
             Files.write(FILE, lines);
