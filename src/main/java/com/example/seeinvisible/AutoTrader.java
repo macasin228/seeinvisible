@@ -3,6 +3,7 @@ package com.example.seeinvisible;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
@@ -22,19 +23,14 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * AutoTrader: авто-покупка самых дешёвых лотов на аукционе и авто-продажа купленного
- * на 20% дороже.
+ * AutoTrader: авто-покупка самого дешёвого лота и авто-продажа купленного на 20% дороже.
  *
  *  B - вкл/выкл АВТО-ПОКУПКУ  (при запуске игры выключено)
  *  N - вкл/выкл АВТО-ПРОДАЖУ  (при запуске игры выключено)
  *
- * Как работает:
- *  1. Когда открыт аукцион (/ah), мод берёт самый дешёвый лот (по тем же правилам, что
- *     подсветка: дешёвый среди одинаковых предметов, см. клавишу J) без ограничения по цене и количеству.
- *  2. Кликает по лоту и, если открылось окно подтверждения, нажимает "подтвердить".
- *  3. Когда предмет появился в инвентаре, и авто-продажа включена, берёт его в руку и
- *     отправляет команду SELL_COMMAND с ценой = цена покупки * SELL_MARKUP.
- *  4. Если AUTO_REOPEN = true, сам открывает аукцион командой OPEN_COMMAND.
+ * Цикл: открыт аукцион -> берём самый дешёвый лот (тот же, что подсвечивается) ->
+ * кликаем -> сами нажимаем подтверждение -> предмет в инвентаре -> (если авто-продажа)
+ * выставляем за цену * SELL_MARKUP -> обновляем аукцион каждые REFRESH_INTERVAL тиков.
  */
 public class AutoTrader implements ClientModInitializer {
 
@@ -52,14 +48,20 @@ public class AutoTrader implements ClientModInitializer {
     /** Самому открывать аукцион, когда он закрыт. */
     private static final boolean AUTO_REOPEN = true;
 
-    /** Как часто открывать аукцион (в тиках, 20 тиков = 1 секунда). */
-    private static final int REOPEN_INTERVAL = 100;
+    /** Как часто открывать закрытый аукцион (в тиках: 10 тиков = 0,5 секунды). */
+    private static final int REOPEN_INTERVAL = 10;
 
-    /** Пауза между кликами (в тиках). */
-    private static final int ACTION_DELAY = 6;
+    /** Как часто обновлять аукцион (в тиках: 10 тиков = 0,5 секунды). */
+    private static final int REFRESH_INTERVAL = 10;
 
-    /** Слова в названии кнопки подтверждения покупки (в нижнем регистре). */
+    /** Пауза между кликами (в тиках, 1 тик = 0,05 секунды). */
+    private static final int ACTION_DELAY = 2;
+
+    /** Слова в названии кнопки подтверждения покупки (нижний регистр). */
     private static final List<String> CONFIRM_WORDS = List.of("подтверд", "купить", "confirm", "buy");
+
+    /** Слова в названии кнопки "Обновить" в аукционе (нижний регистр). */
+    private static final List<String> REFRESH_WORDS = List.of("обнов", "refresh", "update");
 
     // ===================================
 
@@ -73,6 +75,7 @@ public class AutoTrader implements ClientModInitializer {
     private static int waitCount = 0;
     private static int idleTicks = 0;
     private static int purchases = 0;
+    private static boolean needRefresh = false;
 
     private static Item boughtItem = null;
     private static long paidPrice = 0;
@@ -96,6 +99,9 @@ public class AutoTrader implements ClientModInitializer {
                 if (autoBuy) {
                     purchases = 0;
                     idleTicks = 0;
+                    needRefresh = false;
+                    state = State.IDLE;
+                    timer = 0;
                 }
                 if (player != null) {
                     say(player, "Авто-покупка: " + (autoBuy ? "ВКЛ" : "ВЫКЛ"));
@@ -126,10 +132,23 @@ public class AutoTrader implements ClientModInitializer {
                     if (client.currentScreen instanceof HandledScreen<?> screen) {
                         idleTicks = 0;
                         ScreenHandler handler = screen.getScreenHandler();
-                        Slot target = pickCheapest(handler, player);
-                        if (target == null) {
+
+                        // После покупки или по таймеру обновляем аукцион и ждём новых данных.
+                        if (needRefresh) {
+                            needRefresh = false;
+                            refresh(handler, client, player);
+                            timer = REFRESH_INTERVAL;
                             return;
                         }
+
+                        Slot target = pickCheapest(handler);
+                        if (target == null) {
+                            // Покупать пока нечего: обновляем аукцион каждые 0,5 секунды.
+                            refresh(handler, client, player);
+                            timer = REFRESH_INTERVAL;
+                            return;
+                        }
+
                         before = snapshot(player.getInventory());
                         boughtItem = target.getStack().getItem();
                         paidPrice = AuctionHighlighter.parsePrice(target.getStack());
@@ -138,7 +157,7 @@ public class AutoTrader implements ClientModInitializer {
                         client.interactionManager.clickSlot(handler.syncId, target.id, 0, SlotActionType.PICKUP, player);
                         state = State.WAIT_CONFIRM;
                         waitCount = 0;
-                        timer = ACTION_DELAY;
+                        timer = 1;
                     } else if (AUTO_REOPEN) {
                         idleTicks++;
                         if (idleTicks >= REOPEN_INTERVAL) {
@@ -155,20 +174,21 @@ public class AutoTrader implements ClientModInitializer {
                         if (handler.syncId != lotSyncId) {
                             Slot confirm = findConfirm(handler);
                             if (confirm != null) {
+                                // Подтверждение нажимается автоматически, без вашего участия.
                                 client.interactionManager.clickSlot(handler.syncId, confirm.id, 0, SlotActionType.PICKUP, player);
                                 state = State.WAIT_RESULT;
                                 waitCount = 0;
-                                timer = ACTION_DELAY;
+                                timer = 1;
                                 return;
                             }
                         }
                     }
-                    if (waitCount >= 5) {
+                    if (waitCount >= 8) {
                         // Окна подтверждения нет (или кнопка не найдена): ждём результат.
                         state = State.WAIT_RESULT;
                         waitCount = 0;
                     }
-                    timer = 3;
+                    timer = 1;
                 }
 
                 case WAIT_RESULT -> {
@@ -178,6 +198,7 @@ public class AutoTrader implements ClientModInitializer {
                         purchases++;
                         gainedSlot = slot;
                         say(player, "Куплено! Всего за сессию: " + purchases);
+                        needRefresh = true;
                         if (autoSell) {
                             player.closeHandledScreen();
                             state = State.SELL_MOVE;
@@ -188,14 +209,15 @@ public class AutoTrader implements ClientModInitializer {
                         }
                         return;
                     }
-                    if (waitCount >= 8) {
+                    if (waitCount >= 15) {
                         say(player, "Покупка не подтвердилась (проверьте окно подтверждения)");
                         player.closeHandledScreen();
+                        needRefresh = true;
                         state = State.IDLE;
-                        timer = 20;
+                        timer = 10;
                         return;
                     }
-                    timer = 4;
+                    timer = 2;
                 }
 
                 case SELL_MOVE -> {
@@ -223,50 +245,60 @@ public class AutoTrader implements ClientModInitializer {
                     if (boughtItem == null || !player.getMainHandStack().isOf(boughtItem)) {
                         say(player, "Авто-продажа: не удалось взять предмет в руку");
                         state = State.IDLE;
-                        timer = 20;
+                        timer = 10;
                         return;
                     }
                     long sellPrice = Math.max(paidPrice + 1, Math.round(paidPrice * SELL_MARKUP));
                     say(player, "Авто-продажа: выставляю за " + sellPrice);
                     player.networkHandler.sendChatCommand(String.format(Locale.ROOT, SELL_COMMAND, sellPrice));
                     state = State.IDLE;
-                    timer = 30;
+                    timer = 10;
                 }
             }
         });
     }
 
-    /** Самый дешёвый лот из подходящих (без ограничения по цене). */
-    private static Slot pickCheapest(ScreenHandler handler, ClientPlayerEntity player) {
-        Set<Slot> cheap = AuctionHighlighter.findCheapest(handler.slots);
-        Slot best = null;
-        long bestPrice = Long.MAX_VALUE;
-        for (Slot slot : cheap) {
-            if (slot.inventory instanceof PlayerInventory) {
-                continue;
-            }
-            long price = AuctionHighlighter.parsePrice(slot.getStack());
-            if (price >= 0 && price < bestPrice) {
-                best = slot;
-                bestPrice = price;
-            }
+    /** Обновление аукциона: нажимает кнопку "Обновить", а если её нет, заново открывает /ah. */
+    private static void refresh(ScreenHandler handler, MinecraftClient client, ClientPlayerEntity player) {
+        Slot button = findByName(handler, REFRESH_WORDS);
+        if (button != null && client.interactionManager != null) {
+            client.interactionManager.clickSlot(handler.syncId, button.id, 0, SlotActionType.PICKUP, player);
+        } else {
+            player.networkHandler.sendChatCommand(OPEN_COMMAND);
         }
-        return best;
     }
 
-    /** Кнопка подтверждения покупки в открывшемся окне. */
-    private static Slot findConfirm(ScreenHandler handler) {
+    /** Самый дешёвый лот (тот же, что подсвечивает AuctionHighlighter). Без ограничений по цене. */
+    private static Slot pickCheapest(ScreenHandler handler) {
+        Set<Slot> cheap = AuctionHighlighter.findCheapest(handler.slots);
+        for (Slot slot : cheap) {
+            return slot;
+        }
+        return null;
+    }
+
+    /** Слот контейнера (не инвентаря игрока), в названии которого есть одно из слов. */
+    private static Slot findByName(ScreenHandler handler, List<String> words) {
         for (Slot slot : handler.slots) {
             ItemStack stack = slot.getStack();
             if (stack.isEmpty() || slot.inventory instanceof PlayerInventory) {
                 continue;
             }
             String name = stack.getName().getString().toLowerCase(Locale.ROOT);
-            for (String word : CONFIRM_WORDS) {
+            for (String word : words) {
                 if (name.contains(word)) {
                     return slot;
                 }
             }
+        }
+        return null;
+    }
+
+    /** Кнопка подтверждения покупки в открывшемся окне. */
+    private static Slot findConfirm(ScreenHandler handler) {
+        Slot byName = findByName(handler, CONFIRM_WORDS);
+        if (byName != null) {
+            return byName;
         }
         // Запасной вариант: зелёное стекло.
         for (Slot slot : handler.slots) {
