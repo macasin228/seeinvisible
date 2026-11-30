@@ -1,6 +1,9 @@
 package com.example.seeinvisible.gui;
 
+import com.example.autoswap.AutoSwapClient;
+import com.example.seeinvisible.AuctionHighlighter;
 import com.example.seeinvisible.AutoTrader;
+import com.example.seeinvisible.SeeInvisibleClient;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.util.InputUtil;
 import org.lwjgl.glfw.GLFW;
@@ -15,14 +18,15 @@ public final class ModuleManager {
     public static final List<Module> MODULES = new ArrayList<>();
 
     static {
-        // AutoBuy управляет настоящей авто-покупкой (AutoTrader).
+        // Все функции здесь настоящие: переключатель меняет то же самое состояние, что и клавиша функции.
         MODULES.add(new Module("AutoBuy", AutoTrader::isAutoBuy, AutoTrader::setAutoBuy));
-
-        // Тестовые функции: пока это просто переключаемые boolean-переменные.
-        // Свою логику подключайте так: if (ModuleManager.get("AutoSprint").isEnabled()) { ... }
-        MODULES.add(new Module("AutoSprint"));
-        MODULES.add(new Module("FullBright"));
-        MODULES.add(new Module("TriggerBot"));
+        MODULES.add(new Module("AutoSell", AutoTrader::isAutoSell, AutoTrader::setAutoSell));
+        MODULES.add(new Module("AH Helper",
+                () -> AuctionHighlighter.enabled, value -> AuctionHighlighter.enabled = value));
+        MODULES.add(new Module("See Invisible",
+                () -> SeeInvisibleClient.enabled, value -> SeeInvisibleClient.enabled = value));
+        MODULES.add(new Module("AutoSwap",
+                () -> AutoSwapClient.enabled, value -> AutoSwapClient.enabled = value));
     }
 
     private ModuleManager() {
