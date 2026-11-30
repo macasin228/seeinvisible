@@ -58,6 +58,9 @@ public class AutoSwapClient implements ClientModInitializer {
 
     // ===================================
 
+    /** Включён ли AutoSwap (переключается в ClickGUI). */
+    public static boolean enabled = true;
+
     private static int cooldown = 0;
     private static int verifyIn = 0;
     private static Item expectedItem = null;
@@ -98,7 +101,7 @@ public class AutoSwapClient implements ClientModInitializer {
                 }
             }
 
-            if (!pressed || cooldown > 0 || client.currentScreen != null) {
+            if (!enabled || !pressed || cooldown > 0 || client.currentScreen != null) {
                 return;
             }
 
