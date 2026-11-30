@@ -4,10 +4,7 @@ import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
-import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.registry.Registries;
 import net.minecraft.text.Text;
 import org.lwjgl.glfw.GLFW;
 
@@ -16,78 +13,104 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Меню выбора предметов для авто-покупки (открывается правым Ctrl).
- *  - Клик по предмету: выбрать / снять выбор (зелёная рамка = можно покупать).
- *  - Поиск по названию вверху слева.
- *  - Поле справа: слова в названии лота через запятую (для талисманов, сфер и других особых предметов).
- *  - Колёсико мыши или кнопки < > листают страницы.
+ * Меню авто-покупки: список предметов FunTime (Крушитель, талисманы, сферы, головы дракона и др.).
+ *  - Клик по предмету: разрешить / запретить его покупку.
+ *  - Поле слева: поиск по списку. Поле справа: свои слова в названии лота.
+ *  - Внизу две строки кнопок на всю ширину экрана: страницы и управление.
  */
 public class AutoBuyMenuScreen extends Screen {
 
-    private static final int CELL = 20;
-    private static final int COLS = 14;
+    private static final int MARGIN = 12;
+    private static final int GAP = 6;
+    private static final int CELL_H = 22;
+    private static final int ROW_PITCH = 26;
+    private static final int BTN_H = 20;
+    private static final int LIST_Y = 62;
 
-    private final List<Item> allItems = new ArrayList<>();
-    private List<Item> filtered = new ArrayList<>();
+    private final Screen parent;
 
+    private List<FunTimeCatalog.Entry> filtered = new ArrayList<>();
     private TextFieldWidget searchField;
     private TextFieldWidget keywordField;
+    private ButtonWidget pageButton;
     private ButtonWidget buyAllButton;
 
     private int page = 0;
-    private int rows = 8;
-    private int gridX = 0;
-    private int gridY = 62;
+    private int cols = 2;
+    private int rows = 6;
+    private int cellW = 100;
+    private int listX = MARGIN;
 
     public AutoBuyMenuScreen() {
-        super(Text.literal("Авто-покупка: какие предметы покупать"));
-        for (Item item : Registries.ITEM) {
-            if (item != Items.AIR) {
-                allItems.add(item);
-            }
-        }
+        this(null);
+    }
+
+    public AutoBuyMenuScreen(Screen parent) {
+        super(Text.literal("Авто-покупка: что покупать"));
+        this.parent = parent;
     }
 
     @Override
     protected void init() {
-        gridX = (this.width - COLS * CELL) / 2;
-        gridY = 62;
-        rows = Math.max(1, (this.height - gridY - 40) / CELL);
+        int listW = this.width - MARGIN * 2;
+        listX = MARGIN;
+        cols = Math.max(1, Math.min(3, listW / 190));
+        cellW = (listW - (cols - 1) * GAP) / cols;
 
-        searchField = new TextFieldWidget(this.textRenderer, gridX, 30, 150, 18, Text.literal("Поиск"));
-        searchField.setPlaceholder(Text.literal("Поиск предмета..."));
+        // ----- поля ввода (сверху) -----
+        int fieldW = (listW - GAP) / 2;
+        searchField = new TextFieldWidget(this.textRenderer, MARGIN, 34, fieldW, 18, Text.literal("Поиск"));
+        searchField.setPlaceholder(Text.literal("Поиск по списку..."));
         searchField.setChangedListener(text -> {
             page = 0;
             applyFilter();
         });
         this.addDrawableChild(searchField);
 
-        keywordField = new TextFieldWidget(this.textRenderer, gridX + 160, 30, COLS * CELL - 160, 18, Text.literal("Слова"));
+        keywordField = new TextFieldWidget(this.textRenderer, MARGIN + fieldW + GAP, 34,
+                listW - fieldW - GAP, 18, Text.literal("Слова"));
         keywordField.setMaxLength(200);
         keywordField.setText(String.join(", ", AutoBuyConfig.keywords));
-        keywordField.setPlaceholder(Text.literal("Слова в названии: талисман, сфера"));
+        keywordField.setPlaceholder(Text.literal("Свои слова в названии (через запятую)"));
         keywordField.setChangedListener(AutoBuyConfig::setKeywords);
         this.addDrawableChild(keywordField);
 
-        int by = this.height - 28;
+        // ----- кнопки внизу: две строки, каждая на всю ширину, кнопки не заходят друг на друга -----
+        int row1Y = this.height - 52;
+        int row2Y = this.height - 26;
+        int bw = (listW - GAP * 2) / 3;
+        int x0 = MARGIN;
+        int x1 = MARGIN + bw + GAP;
+        int x2 = MARGIN + (bw + GAP) * 2;
+        int lastW = listW - (bw + GAP) * 2;
 
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("<"), b -> changePage(-1))
-                .dimensions(gridX, by, 20, 20).build());
-        this.addDrawableChild(ButtonWidget.builder(Text.literal(">"), b -> changePage(1))
-                .dimensions(gridX + 80, by, 20, 20).build());
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("< Назад"), b -> changePage(-1))
+                .dimensions(x0, row1Y, bw, BTN_H).build());
+
+        pageButton = ButtonWidget.builder(Text.literal(""), b -> { })
+                .dimensions(x1, row1Y, bw, BTN_H).build();
+        pageButton.active = false;
+        this.addDrawableChild(pageButton);
+
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("Вперёд >"), b -> changePage(1))
+                .dimensions(x2, row1Y, lastW, BTN_H).build());
 
         buyAllButton = ButtonWidget.builder(buyAllText(), b -> {
                     AutoBuyConfig.buyAll = !AutoBuyConfig.buyAll;
                     b.setMessage(buyAllText());
                 })
-                .dimensions(gridX + 110, by, 150, 20).build();
+                .dimensions(x0, row2Y, bw, BTN_H).build();
         this.addDrawableChild(buyAllButton);
 
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("Снять выбор"), b -> AutoBuyConfig.clearItems())
-                .dimensions(gridX + 270, by, 90, 20).build());
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("Снять весь выбор"), b -> AutoBuyConfig.clearSelection())
+                .dimensions(x1, row2Y, bw, BTN_H).build());
 
         this.addDrawableChild(ButtonWidget.builder(Text.literal("Готово"), b -> this.close())
-                .dimensions(gridX + COLS * CELL - 80, by, 80, 20).build());
+                .dimensions(x2, row2Y, lastW, BTN_H).build());
+
+        // ----- сколько строк списка помещается -----
+        int listBottom = row1Y - 8;
+        rows = Math.max(1, (listBottom - LIST_Y + (ROW_PITCH - CELL_H)) / ROW_PITCH);
 
         applyFilter();
     }
@@ -98,24 +121,19 @@ public class AutoBuyMenuScreen extends Screen {
 
     private void applyFilter() {
         String query = searchField == null ? "" : searchField.getText().trim().toLowerCase(Locale.ROOT);
-        List<Item> result = new ArrayList<>();
-        for (Item item : allItems) {
-            if (query.isEmpty()) {
-                result.add(item);
-                continue;
-            }
-            String name = item.getName().getString().toLowerCase(Locale.ROOT);
-            String id = Registries.ITEM.getId(item).getPath();
-            if (name.contains(query) || id.contains(query)) {
-                result.add(item);
+        List<FunTimeCatalog.Entry> result = new ArrayList<>();
+        for (FunTimeCatalog.Entry entry : FunTimeCatalog.ENTRIES) {
+            if (query.isEmpty() || entry.label().toLowerCase(Locale.ROOT).contains(query)) {
+                result.add(entry);
             }
         }
         filtered = result;
         clampPage();
+        updatePageLabel();
     }
 
     private int perPage() {
-        return COLS * rows;
+        return cols * rows;
     }
 
     private int pageCount() {
@@ -135,6 +153,13 @@ public class AutoBuyMenuScreen extends Screen {
     private void changePage(int delta) {
         page += delta;
         clampPage();
+        updatePageLabel();
+    }
+
+    private void updatePageLabel() {
+        if (pageButton != null) {
+            pageButton.setMessage(Text.literal("Страница " + (page + 1) + " из " + pageCount()));
+        }
     }
 
     @Override
@@ -142,38 +167,45 @@ public class AutoBuyMenuScreen extends Screen {
         super.render(context, mouseX, mouseY, delta);
 
         context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 10, 0xFFFFFF);
+        context.drawCenteredTextWithShadow(this.textRenderer,
+                Text.literal("Нажмите на предмет, чтобы разрешить его покупку. Выбрано: " + AutoBuyConfig.selected.size()),
+                this.width / 2, 22, 0xAAAAAA);
+
+        if (filtered.isEmpty()) {
+            context.drawCenteredTextWithShadow(this.textRenderer, Text.literal("Ничего не найдено"),
+                    this.width / 2, LIST_Y + 10, 0xAAAAAA);
+            return;
+        }
 
         int start = page * perPage();
-        Item hovered = null;
-
         for (int i = 0; i < perPage(); i++) {
             int index = start + i;
             if (index >= filtered.size()) {
                 break;
             }
-            Item item = filtered.get(index);
-            int cx = gridX + (i % COLS) * CELL;
-            int cy = gridY + (i / COLS) * CELL;
+            FunTimeCatalog.Entry entry = filtered.get(index);
+            int cx = listX + (i % cols) * (cellW + GAP);
+            int cy = LIST_Y + (i / cols) * ROW_PITCH;
 
-            if (AutoBuyConfig.items.contains(item)) {
-                context.fill(cx, cy, cx + CELL, cy + CELL, 0x6600FF00);
-                context.drawBorder(cx, cy, CELL, CELL, 0xFF00FF00);
+            boolean selected = AutoBuyConfig.isSelected(entry.id());
+            boolean hover = mouseX >= cx && mouseX < cx + cellW && mouseY >= cy && mouseY < cy + CELL_H;
+
+            int background = selected ? 0x6622AA44 : (hover ? 0x55FFFFFF : 0x33FFFFFF);
+            context.fill(cx, cy, cx + cellW, cy + CELL_H, background);
+            if (selected) {
+                context.drawBorder(cx, cy, cellW, CELL_H, 0xFF33DD66);
             }
-            context.drawItem(new ItemStack(item), cx + 2, cy + 2);
 
-            if (mouseX >= cx && mouseX < cx + CELL && mouseY >= cy && mouseY < cy + CELL) {
-                context.fill(cx, cy, cx + CELL, cy + CELL, 0x40FFFFFF);
-                hovered = item;
+            context.drawItem(new ItemStack(entry.icon()), cx + 4, cy + 3);
+
+            String label = this.textRenderer.trimToWidth(entry.label(), cellW - 26 - 34);
+            context.drawTextWithShadow(this.textRenderer, label, cx + 26, cy + 7, 0xFFFFFF);
+
+            if (selected) {
+                String on = "ВКЛ";
+                context.drawTextWithShadow(this.textRenderer, on,
+                        cx + cellW - this.textRenderer.getWidth(on) - 5, cy + 7, 0xFF55FF55);
             }
-        }
-
-        int by = this.height - 22;
-        context.drawTextWithShadow(this.textRenderer, (page + 1) + "/" + pageCount(), gridX + 30, by, 0xFFFFFF);
-        context.drawTextWithShadow(this.textRenderer,
-                "Выбрано предметов: " + AutoBuyConfig.items.size(), gridX, this.height - 46, 0xAAAAAA);
-
-        if (hovered != null) {
-            context.drawItemTooltip(this.textRenderer, new ItemStack(hovered), mouseX, mouseY);
         }
     }
 
@@ -182,13 +214,16 @@ public class AutoBuyMenuScreen extends Screen {
         if (super.mouseClicked(mouseX, mouseY, button)) {
             return true;
         }
-        if (button == 0 && mouseX >= gridX && mouseY >= gridY) {
-            int col = (int) ((mouseX - gridX) / CELL);
-            int row = (int) ((mouseY - gridY) / CELL);
-            if (col >= 0 && col < COLS && row >= 0 && row < rows) {
-                int index = page * perPage() + row * COLS + col;
+        if (button == 0 && mouseX >= listX && mouseY >= LIST_Y) {
+            int relX = (int) mouseX - listX;
+            int relY = (int) mouseY - LIST_Y;
+            int col = relX / (cellW + GAP);
+            int row = relY / ROW_PITCH;
+            boolean insideCell = relX % (cellW + GAP) < cellW && relY % ROW_PITCH < CELL_H;
+            if (insideCell && col < cols && row < rows) {
+                int index = page * perPage() + row * cols + col;
                 if (index < filtered.size()) {
-                    AutoBuyConfig.toggle(filtered.get(index));
+                    AutoBuyConfig.toggle(filtered.get(index).id());
                     return true;
                 }
             }
@@ -212,6 +247,11 @@ public class AutoBuyMenuScreen extends Screen {
             return true;
         }
         return false;
+    }
+
+    @Override
+    public void close() {
+        this.client.setScreen(parent);
     }
 
     @Override
