@@ -57,17 +57,14 @@ public class AutoTrader implements ClientModInitializer {
     /** Пауза между кликами при продаже (в тиках, 1 тик = 0,05 секунды, 20 тиков = 1 секунда). */
     private static final int ACTION_DELAY = 2;
 
-    /**
-     * ПОКУПКА: пауза между тем, как мод нашёл лот, и кликом по нему (в тиках).
-     * Если сервер пишет "не так быстро", увеличьте это число (20 = 1 секунда).
-     */
-    private static final int BUY_DELAY = 10;
+    /** ПОКУПКА, шаг 1: пауза между тем, как лот найден, и кликом по нему (в тиках: 60 = 3 секунды). */
+    private static final int BUY_DELAY = 60;
 
-    /** ПОКУПКА: пауза перед нажатием кнопки подтверждения (в тиках). */
-    private static final int CONFIRM_DELAY = 6;
+    /** ПОКУПКА, шаг 2: пауза между кликом по лоту и нажатием подтверждения (в тиках: 60 = 3 секунды). */
+    private static final int CONFIRM_DELAY = 60;
 
-    /** ПОКУПКА: пауза после покупки перед следующим действием (в тиках). */
-    private static final int AFTER_BUY_DELAY = 20;
+    /** Пауза после покупки перед тем, как аукцион снова начнёт обновляться (0 = сразу). */
+    private static final int AFTER_BUY_DELAY = 0;
 
     /** Слова в названии кнопки подтверждения покупки (нижний регистр). */
     private static final List<String> CONFIRM_WORDS = List.of("подтверд", "купить", "confirm", "buy");
@@ -87,7 +84,7 @@ public class AutoTrader implements ClientModInitializer {
     private static int waitCount = 0;
     private static int idleTicks = 0;
     private static int purchases = 0;
-    private static boolean needRefresh = false;
+    private static boolean needRefresh = true;
     private static boolean confirmReady = false;
 
     private static Item boughtItem = null;
@@ -112,7 +109,7 @@ public class AutoTrader implements ClientModInitializer {
                 if (autoBuy) {
                     purchases = 0;
                     idleTicks = 0;
-                    needRefresh = false;
+                    needRefresh = true;
                     state = State.IDLE;
                     timer = 0;
                 }
@@ -146,23 +143,22 @@ public class AutoTrader implements ClientModInitializer {
                         idleTicks = 0;
                         ScreenHandler handler = screen.getScreenHandler();
 
-                        // После покупки или по таймеру обновляем аукцион и ждём новых данных.
+                        // Перед поиском слота (и после каждой покупки) аукцион постоянно
+                        // обновляется: обновили -> подождали REFRESH_INTERVAL -> ищем слот.
                         if (needRefresh) {
                             needRefresh = false;
                             refresh(handler, client, player);
                             timer = REFRESH_INTERVAL;
                             return;
                         }
+                        needRefresh = true; // следующий проход снова начнётся с обновления
 
                         Slot target = pickCheapest(handler);
                         if (target == null) {
-                            // Покупать пока нечего: обновляем аукцион каждые 0,5 секунды.
-                            refresh(handler, client, player);
-                            timer = REFRESH_INTERVAL;
-                            return;
+                            return; // лотов нет, обновляем дальше
                         }
 
-                        // Нашли лот: ждём BUY_DELAY тиков и только потом покупаем.
+                        // Нашли слот: ждём BUY_DELAY (3 секунды), потом кликаем по нему.
                         state = State.PRE_BUY;
                         timer = BUY_DELAY;
                     } else if (AUTO_REOPEN) {
