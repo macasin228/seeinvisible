@@ -7,39 +7,55 @@ import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.LoreComponent;
-import net.minecraft.item.Item;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.text.Text;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.*;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
+/**
+ * Подсвечивает ОДИН самый дешёвый лот в открытом аукционе.
+ *  H - вкл/выкл подсветку
+ *  J - что считать "дешёвым": цену лота целиком или цену за 1 штуку
+ */
 public class AuctionHighlighter implements ClientModInitializer {
+
+    /** Цвет заливки ячейки (ARGB). Первые два знака = прозрачность: 00 невидим, FF непрозрачный. */
+    public static final int FILL_COLOR = 0x2800FF00;
+
+    /** Цвет рамки ячейки (ARGB). */
+    public static final int BORDER_COLOR = 0x9900FF00;
+
     public static boolean enabled = true;
-    /** true: самый дешёвый лот среди одинаковых предметов; false: 5 самых дешёвых лотов на странице */
-    public static boolean perItemMode = true;
+
+    /** false: сравниваем цену лота целиком; true: цену за 1 штуку. */
+    public static boolean perUnitMode = false;
 
     @Override
     public void onInitializeClient() {
         KeyBinding toggle = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Подсветка дешёвых лотов (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_H, "See Invisible"));
+                "Подсветка дешёвого лота (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_H, "See Invisible"));
         KeyBinding mode = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Режим подсветки лотов", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_J, "See Invisible"));
+                "Режим подсветки лота", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_J, "See Invisible"));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggle.wasPressed()) {
                 enabled = !enabled;
                 if (client.player != null) {
-                    client.player.sendMessage(Text.literal("Подсветка лотов: " + (enabled ? "ВКЛ" : "ВЫКЛ")), true);
+                    client.player.sendMessage(Text.literal("Подсветка лота: " + (enabled ? "ВКЛ" : "ВЫКЛ")), true);
                 }
             }
             while (mode.wasPressed()) {
-                perItemMode = !perItemMode;
+                perUnitMode = !perUnitMode;
                 if (client.player != null) {
-                    client.player.sendMessage(Text.literal(perItemMode
-                            ? "Режим: дешёвый среди одинаковых предметов"
-                            : "Режим: 5 самых дешёвых лотов"), true);
+                    client.player.sendMessage(Text.literal(perUnitMode
+                            ? "Режим: самая низкая цена за 1 штуку"
+                            : "Режим: самая низкая цена лота"), true);
                 }
             }
         });
@@ -64,41 +80,33 @@ public class AuctionHighlighter implements ClientModInitializer {
         return -1;
     }
 
-    private static double unit(Slot slot, Map<Slot, Long> prices) {
-        return (double) prices.get(slot) / Math.max(1, slot.getStack().getCount());
-    }
-
+    /** Возвращает множество из ОДНОЙ ячейки: самого дешёвого лота (или пустое, если лотов нет). */
     public static Set<Slot> findCheapest(List<Slot> slots) {
         Set<Slot> result = new HashSet<>();
-        Map<Slot, Long> prices = new HashMap<>();
-        List<Slot> priced = new ArrayList<>();
+        Slot best = null;
+        double bestValue = Double.MAX_VALUE;
 
         for (Slot slot : slots) {
+            if (slot.inventory instanceof PlayerInventory) {
+                continue; // свои предметы из инвентаря игрока не считаем
+            }
             ItemStack stack = slot.getStack();
-            if (stack.isEmpty()) continue;
-            long p = parsePrice(stack);
-            if (p < 0) continue;
-            prices.put(slot, p);
-            priced.add(slot);
+            if (stack.isEmpty()) {
+                continue;
+            }
+            long price = parsePrice(stack);
+            if (price < 0) {
+                continue;
+            }
+            double value = perUnitMode ? (double) price / Math.max(1, stack.getCount()) : (double) price;
+            if (value < bestValue) {
+                bestValue = value;
+                best = slot;
+            }
         }
-        if (priced.size() < 2) return result;
 
-        if (perItemMode) {
-            Map<Item, List<Slot>> groups = new HashMap<>();
-            for (Slot s : priced) {
-                groups.computeIfAbsent(s.getStack().getItem(), k -> new ArrayList<>()).add(s);
-            }
-            for (List<Slot> group : groups.values()) {
-                if (group.size() < 2) continue;
-                double min = Double.MAX_VALUE;
-                for (Slot s : group) min = Math.min(min, unit(s, prices));
-                for (Slot s : group) {
-                    if (unit(s, prices) <= min * 1.0001) result.add(s);
-                }
-            }
-        } else {
-            priced.sort(Comparator.comparingLong(prices::get));
-            for (int i = 0; i < Math.min(5, priced.size()); i++) result.add(priced.get(i));
+        if (best != null) {
+            result.add(best);
         }
         return result;
     }
