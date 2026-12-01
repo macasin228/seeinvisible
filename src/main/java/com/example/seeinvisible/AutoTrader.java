@@ -3,6 +3,7 @@ package com.example.seeinvisible;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -18,26 +19,28 @@ import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
 /**
- * AutoTrader: авто-покупка самого дешёвого лота и авто-продажа купленного на 20% дороже.
+ * AutoTrader: авто-покупка самого дешёвого разрешённого лота и авто-продажа купленного.
  *
  *  B - вкл/выкл АВТО-ПОКУПКУ  (при запуске игры выключено)
  *  N - вкл/выкл АВТО-ПРОДАЖУ  (при запуске игры выключено)
  *
- * Цикл: открыт аукцион -> берём самый дешёвый лот (тот же, что подсвечивается) ->
- * кликаем -> сами нажимаем подтверждение -> предмет в инвентаре -> (если авто-продажа)
- * выставляем за цену * SELL_MARKUP -> обновляем аукцион каждые REFRESH_INTERVAL тиков.
+ * СКОРОСТЬ: мод покупает максимально быстро и сам подстраивается под сервер. Как только сервер пишет
+ * что вы делаете это слишком быстро, мод скрывает это сообщение из чата и увеличивает паузы. Когда покупки
+ * идут без сообщений, паузы понемногу уменьшаются обратно.
+ *
+ * ПРОДАЖА: цена = цена покупки * (1 + процент / 100). Процент и режим (сразу после покупки или по
+ * забинженной клавише) настраиваются в ClickGUI (правый Ctrl).
  */
 public class AutoTrader implements ClientModInitializer {
 
     // ============ НАСТРОЙКИ ============
-
-    /** Во сколько раз дороже выставлять: 1.20 = +20%. */
-    private static final double SELL_MARKUP = 1.20;
 
     /** Команда продажи предмета из руки. %d = цена. */
     private static final String SELL_COMMAND = "ah sell %d";
@@ -51,20 +54,19 @@ public class AutoTrader implements ClientModInitializer {
     /** Как часто открывать закрытый аукцион (в тиках: 10 тиков = 0,5 секунды). */
     private static final int REOPEN_INTERVAL = 10;
 
-    /** Как часто обновлять аукцион (в тиках: 10 тиков = 0,5 секунды). */
-    private static final int REFRESH_INTERVAL = 10;
-
-    /** Пауза между кликами при продаже (в тиках, 1 тик = 0,05 секунды, 20 тиков = 1 секунда). */
+    /** Пауза между шагами продажи (в тиках, 1 тик = 0,05 секунды). */
     private static final int ACTION_DELAY = 2;
 
-    /** ПОКУПКА, шаг 1: пауза между тем, как лот найден, и кликом по нему (в тиках: 60 = 3 секунды). */
-    private static final int BUY_DELAY = 60;
-
-    /** ПОКУПКА, шаг 2: пауза между кликом по лоту и нажатием подтверждения (в тиках: 60 = 3 секунды). */
-    private static final int CONFIRM_DELAY = 60;
-
-    /** Пауза после покупки перед тем, как аукцион снова начнёт обновляться (0 = сразу). */
-    private static final int AFTER_BUY_DELAY = 0;
+    // --- скорость покупки: задержка = минимум + уровень * шаг (в тиках; 20 тиков = 1 секунда) ---
+    private static final int MIN_BUY_DELAY = 1;      // пауза перед кликом по лоту
+    private static final int MIN_CONFIRM_DELAY = 1;  // пауза перед подтверждением
+    private static final int MIN_REFRESH = 4;        // пауза между обновлениями аукциона
+    private static final int STEP_BUY = 3;
+    private static final int STEP_CONFIRM = 3;
+    private static final int STEP_REFRESH = 2;
+    private static final int START_LEVEL = 2;        // с какого уровня замедления начинать
+    private static final int MAX_LEVEL = 14;         // самый медленный уровень
+    private static final int CLEAN_PURCHASES_TO_SPEED_UP = 12;
 
     /** Слова в названии кнопки подтверждения покупки (нижний регистр). */
     private static final List<String> CONFIRM_WORDS = List.of("подтверд", "купить", "confirm", "buy");
@@ -75,6 +77,10 @@ public class AutoTrader implements ClientModInitializer {
     // ===================================
 
     private enum State { IDLE, PRE_BUY, WAIT_CONFIRM, WAIT_RESULT, SELL_MOVE, SELL_SELECT, SELL_SEND }
+
+    /** Купленный предмет, который нужно продать. */
+    private record Sale(Item item, long price, int slot) {
+    }
 
     private static boolean autoBuy = false;
     private static boolean autoSell = false;
@@ -87,224 +93,29 @@ public class AutoTrader implements ClientModInitializer {
     private static boolean needRefresh = true;
     private static boolean confirmReady = false;
 
+    private static int level = START_LEVEL;
+    private static int cleanStreak = 0;
+    private static int discoverTick = 0;
+
     private static Item boughtItem = null;
     private static long paidPrice = 0;
     private static int lotSyncId = -1;
-    private static int gainedSlot = -1;
-    private static int sellHotbar = 0;
     private static ItemStack[] before = new ItemStack[36];
 
-    @Override
-    public void onInitializeClient() {
-        KeyBinding buyKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Авто-покупка (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_B, "See Invisible"));
-        KeyBinding sellKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Авто-продажа +20% (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_N, "See Invisible"));
+    private static Item saleItem = null;
+    private static long salePrice = 0;
+    private static int saleSlot = -1;
+    private static int sellHotbar = 0;
 
-        AutoBuyConfig.load();
+    private static final Deque<Sale> pendingSales = new ArrayDeque<>();
+    private static boolean sellKeyWasDown = false;
 
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            ClientPlayerEntity player = client.player;
+    // ----- доступ из ClickGUI -----
 
-            while (buyKey.wasPressed()) {
-                autoBuy = !autoBuy;
-                if (autoBuy) {
-                    purchases = 0;
-                    idleTicks = 0;
-                    needRefresh = true;
-                    state = State.IDLE;
-                    timer = 0;
-                }
-                if (player != null) {
-                    String message = "Авто-покупка: " + (autoBuy ? "ВКЛ" : "ВЫКЛ");
-                    if (autoBuy && !AutoBuyConfig.buyAll && !AutoBuyConfig.hasSelection()) {
-                        message += " (правый Ctrl -> Настроить AutoBuy GUI -> Выбор предметов)";
-                    }
-                    say(player, message);
-                }
-            }
-            while (sellKey.wasPressed()) {
-                autoSell = !autoSell;
-                if (player != null) {
-                    say(player, "Авто-продажа: " + (autoSell ? "ВКЛ" : "ВЫКЛ"));
-                }
-            }
-
-            if (player == null || client.interactionManager == null) {
-                state = State.IDLE;
-                return;
-            }
-
-            if (timer > 0) {
-                timer--;
-                return;
-            }
-
-            switch (state) {
-                case IDLE -> {
-                    if (!autoBuy) {
-                        return;
-                    }
-                    if (client.currentScreen instanceof HandledScreen<?> screen) {
-                        idleTicks = 0;
-                        ScreenHandler handler = screen.getScreenHandler();
-
-                        // Перед поиском слота (и после каждой покупки) аукцион постоянно
-                        // обновляется: обновили -> подождали REFRESH_INTERVAL -> ищем слот.
-                        if (needRefresh) {
-                            needRefresh = false;
-                            refresh(handler, client, player);
-                            timer = REFRESH_INTERVAL;
-                            return;
-                        }
-                        needRefresh = true; // следующий проход снова начнётся с обновления
-
-                        Slot target = pickCheapest(handler);
-                        if (target == null) {
-                            return; // лотов нет, обновляем дальше
-                        }
-
-                        // Нашли слот: ждём BUY_DELAY (3 секунды), потом кликаем по нему.
-                        state = State.PRE_BUY;
-                        timer = BUY_DELAY;
-                    } else if (AUTO_REOPEN) {
-                        idleTicks++;
-                        if (idleTicks >= REOPEN_INTERVAL) {
-                            idleTicks = 0;
-                            player.networkHandler.sendChatCommand(OPEN_COMMAND);
-                        }
-                    }
-                }
-
-                case PRE_BUY -> {
-                    if (!(client.currentScreen instanceof HandledScreen<?>)) {
-                        state = State.IDLE;
-                        return;
-                    }
-                    HandledScreen<?> screen = (HandledScreen<?>) client.currentScreen;
-                    ScreenHandler handler = screen.getScreenHandler();
-                    Slot target = pickCheapest(handler);
-                    if (target == null) {
-                        state = State.IDLE;
-                        return;
-                    }
-
-                    before = snapshot(player.getInventory());
-                    boughtItem = target.getStack().getItem();
-                    paidPrice = AuctionHighlighter.parsePrice(target.getStack());
-                    lotSyncId = handler.syncId;
-                    say(player, "Авто-покупка: беру " + target.getStack().getName().getString() + " за " + paidPrice);
-                    client.interactionManager.clickSlot(handler.syncId, target.id, 0, SlotActionType.PICKUP, player);
-                    state = State.WAIT_CONFIRM;
-                    waitCount = 0;
-                    confirmReady = false;
-                    timer = 2;
-                }
-
-                case WAIT_CONFIRM -> {
-                    waitCount++;
-                    if (client.currentScreen instanceof HandledScreen<?> screen) {
-                        ScreenHandler handler = screen.getScreenHandler();
-                        if (handler.syncId != lotSyncId) {
-                            Slot confirm = findConfirm(handler);
-                            if (confirm != null) {
-                                if (!confirmReady) {
-                                    // Окно подтверждения появилось: ждём CONFIRM_DELAY тиков.
-                                    confirmReady = true;
-                                    timer = CONFIRM_DELAY;
-                                    return;
-                                }
-                                // Подтверждение нажимается автоматически, без вашего участия.
-                                client.interactionManager.clickSlot(handler.syncId, confirm.id, 0, SlotActionType.PICKUP, player);
-                                confirmReady = false;
-                                state = State.WAIT_RESULT;
-                                waitCount = 0;
-                                timer = 2;
-                                return;
-                            }
-                        }
-                    }
-                    if (waitCount >= 20) {
-                        // Окна подтверждения нет (или кнопка не найдена): ждём результат.
-                        state = State.WAIT_RESULT;
-                        waitCount = 0;
-                    }
-                    timer = 1;
-                }
-
-                case WAIT_RESULT -> {
-                    waitCount++;
-                    int slot = findGained(player.getInventory());
-                    if (slot >= 0) {
-                        purchases++;
-                        gainedSlot = slot;
-                        say(player, "Куплено! Всего за сессию: " + purchases);
-                        needRefresh = true;
-                        if (autoSell) {
-                            player.closeHandledScreen();
-                            state = State.SELL_MOVE;
-                            timer = ACTION_DELAY;
-                        } else {
-                            state = State.IDLE;
-                            timer = AFTER_BUY_DELAY;
-                        }
-                        return;
-                    }
-                    if (waitCount >= 15) {
-                        say(player, "Покупка не подтвердилась (проверьте окно подтверждения)");
-                        player.closeHandledScreen();
-                        needRefresh = true;
-                        state = State.IDLE;
-                        timer = 10;
-                        return;
-                    }
-                    timer = 2;
-                }
-
-                case SELL_MOVE -> {
-                    if (gainedSlot < 9) {
-                        sellHotbar = gainedSlot;
-                        state = State.SELL_SELECT;
-                        timer = 2;
-                    } else {
-                        // Переносим предмет из основного инвентаря в 9-й слот хотбара (индекс 8).
-                        client.interactionManager.clickSlot(
-                                player.playerScreenHandler.syncId, gainedSlot, 8, SlotActionType.SWAP, player);
-                        sellHotbar = 8;
-                        state = State.SELL_SELECT;
-                        timer = ACTION_DELAY;
-                    }
-                }
-
-                case SELL_SELECT -> {
-                    player.getInventory().selectedSlot = sellHotbar;
-                    state = State.SELL_SEND;
-                    timer = 4;
-                }
-
-                case SELL_SEND -> {
-                    if (boughtItem == null || !player.getMainHandStack().isOf(boughtItem)) {
-                        say(player, "Авто-продажа: не удалось взять предмет в руку");
-                        state = State.IDLE;
-                        timer = 10;
-                        return;
-                    }
-                    long sellPrice = Math.max(paidPrice + 1, Math.round(paidPrice * SELL_MARKUP));
-                    say(player, "Авто-продажа: выставляю за " + sellPrice);
-                    player.networkHandler.sendChatCommand(String.format(Locale.ROOT, SELL_COMMAND, sellPrice));
-                    state = State.IDLE;
-                    timer = AFTER_BUY_DELAY;
-                }
-            }
-        });
-    }
-
-    /** Включена ли авто-покупка (используется ClickGUI). */
     public static boolean isAutoBuy() {
         return autoBuy;
     }
 
-    /** Включает или выключает авто-покупку (используется ClickGUI). */
     public static void setAutoBuy(boolean value) {
         autoBuy = value;
         if (value) {
@@ -316,14 +127,301 @@ public class AutoTrader implements ClientModInitializer {
         }
     }
 
-    /** Включена ли авто-продажа (используется ClickGUI). */
     public static boolean isAutoSell() {
         return autoSell;
     }
 
-    /** Включает или выключает авто-продажу (используется ClickGUI). */
     public static void setAutoSell(boolean value) {
         autoSell = value;
+    }
+
+    @Override
+    public void onInitializeClient() {
+        AutoBuyConfig.load();
+
+        KeyBinding buyKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "Авто-покупка (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_B, "See Invisible"));
+        KeyBinding sellToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "Авто-продажа (вкл/выкл)", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_N, "See Invisible"));
+
+        // Сообщение сервера "слишком быстро": скрываем из чата и замедляемся.
+        ClientReceiveMessageEvents.ALLOW_GAME.register((message, overlay) -> {
+            if (overlay || !autoBuy) {
+                return true;
+            }
+            String text = message.getString().toLowerCase(Locale.ROOT);
+            if (text.contains("быстро") || text.contains("слишком част") || text.contains("помедлен")) {
+                level = Math.min(MAX_LEVEL, level + 2);
+                cleanStreak = 0;
+                return false;
+            }
+            return true;
+        });
+
+        ClientTickEvents.END_CLIENT_TICK.register(client -> tick(client, buyKey, sellToggleKey));
+    }
+
+    // ----- текущие задержки (в тиках) -----
+
+    private static int buyDelay() {
+        return MIN_BUY_DELAY + level * STEP_BUY;
+    }
+
+    private static int confirmDelay() {
+        return MIN_CONFIRM_DELAY + level * STEP_CONFIRM;
+    }
+
+    private static int refreshInterval() {
+        return MIN_REFRESH + level * STEP_REFRESH;
+    }
+
+    private static void tick(MinecraftClient client, KeyBinding buyKey, KeyBinding sellToggleKey) {
+        ClientPlayerEntity player = client.player;
+
+        while (buyKey.wasPressed()) {
+            setAutoBuy(!autoBuy);
+            if (player != null) {
+                String message = "Авто-покупка: " + (autoBuy ? "ВКЛ" : "ВЫКЛ");
+                if (autoBuy && !AutoBuyConfig.buyAll && !AutoBuyConfig.hasSelection()) {
+                    message += " (правый Ctrl -> Настроить AutoBuy GUI -> выбор предметов)";
+                }
+                say(player, message);
+            }
+        }
+        while (sellToggleKey.wasPressed()) {
+            autoSell = !autoSell;
+            if (player != null) {
+                say(player, "Авто-продажа: " + (autoSell ? "ВКЛ" : "ВЫКЛ"));
+            }
+        }
+
+        if (player == null || client.interactionManager == null) {
+            state = State.IDLE;
+            return;
+        }
+
+        // Запоминаем названия талисманов и сфер, которые видим в любом открытом окне с лотами.
+        if (client.currentScreen instanceof HandledScreen<?> openScreen) {
+            discoverTick++;
+            if (discoverTick >= 10) {
+                discoverTick = 0;
+                AutoBuyConfig.discover(openScreen.getScreenHandler().slots);
+            }
+        }
+
+        handleSellKey(client, player);
+
+        if (timer > 0) {
+            timer--;
+            return;
+        }
+
+        switch (state) {
+            case IDLE -> {
+                if (!autoBuy) {
+                    return;
+                }
+                if (client.currentScreen instanceof HandledScreen<?> screen) {
+                    idleTicks = 0;
+                    ScreenHandler handler = screen.getScreenHandler();
+
+                    // Перед поиском слота и после каждой покупки аукцион обновляется.
+                    if (needRefresh) {
+                        needRefresh = false;
+                        refresh(handler, client, player);
+                        timer = refreshInterval();
+                        return;
+                    }
+                    needRefresh = true;
+
+                    Slot target = pickCheapest(handler);
+                    if (target == null) {
+                        return; // подходящих лотов нет, обновляем дальше
+                    }
+                    state = State.PRE_BUY;
+                    timer = buyDelay();
+                } else if (AUTO_REOPEN) {
+                    idleTicks++;
+                    if (idleTicks >= REOPEN_INTERVAL) {
+                        idleTicks = 0;
+                        player.networkHandler.sendChatCommand(OPEN_COMMAND);
+                    }
+                }
+            }
+
+            case PRE_BUY -> {
+                if (!(client.currentScreen instanceof HandledScreen<?>)) {
+                    state = State.IDLE;
+                    return;
+                }
+                HandledScreen<?> screen = (HandledScreen<?>) client.currentScreen;
+                ScreenHandler handler = screen.getScreenHandler();
+                Slot target = pickCheapest(handler);
+                if (target == null) {
+                    state = State.IDLE;
+                    return;
+                }
+
+                before = snapshot(player.getInventory());
+                boughtItem = target.getStack().getItem();
+                paidPrice = AuctionHighlighter.parsePrice(target.getStack());
+                lotSyncId = handler.syncId;
+                client.interactionManager.clickSlot(handler.syncId, target.id, 0, SlotActionType.PICKUP, player);
+                state = State.WAIT_CONFIRM;
+                waitCount = 0;
+                confirmReady = false;
+                timer = 1;
+            }
+
+            case WAIT_CONFIRM -> {
+                waitCount++;
+                if (client.currentScreen instanceof HandledScreen<?> screen) {
+                    ScreenHandler handler = screen.getScreenHandler();
+                    if (handler.syncId != lotSyncId) {
+                        Slot confirm = findConfirm(handler);
+                        if (confirm != null) {
+                            if (!confirmReady) {
+                                confirmReady = true;
+                                timer = confirmDelay();
+                                return;
+                            }
+                            // Подтверждение нажимается автоматически.
+                            client.interactionManager.clickSlot(handler.syncId, confirm.id, 0, SlotActionType.PICKUP, player);
+                            confirmReady = false;
+                            state = State.WAIT_RESULT;
+                            waitCount = 0;
+                            timer = 1;
+                            return;
+                        }
+                    }
+                }
+                if (waitCount >= 20) {
+                    // Окна подтверждения нет (или кнопка не найдена): ждём результат.
+                    state = State.WAIT_RESULT;
+                    waitCount = 0;
+                }
+                timer = 1;
+            }
+
+            case WAIT_RESULT -> {
+                waitCount++;
+                int slot = findGained(player.getInventory());
+                if (slot >= 0) {
+                    purchases++;
+                    cleanStreak++;
+                    if (cleanStreak >= CLEAN_PURCHASES_TO_SPEED_UP) {
+                        cleanStreak = 0;
+                        if (level > 0) {
+                            level--;
+                        }
+                    }
+                    needRefresh = true;
+                    say(player, "Куплено! Всего: " + purchases + " (пауза " + (buyDelay() * 50) + " мс)");
+
+                    Sale sale = new Sale(boughtItem, paidPrice, slot);
+                    if (autoSell && AutoBuyConfig.sellOnBuy) {
+                        startSale(player, sale);
+                    } else if (autoSell) {
+                        pendingSales.addLast(sale);
+                        state = State.IDLE;
+                    } else {
+                        state = State.IDLE;
+                    }
+                    return;
+                }
+                if (waitCount >= 30) {
+                    say(player, "Покупка не подтвердилась (проверьте окно подтверждения)");
+                    player.closeHandledScreen();
+                    needRefresh = true;
+                    state = State.IDLE;
+                    timer = 10;
+                    return;
+                }
+                timer = 1;
+            }
+
+            case SELL_MOVE -> {
+                PlayerInventory inventory = player.getInventory();
+                int slot = saleSlot;
+                if (slot < 0 || slot >= 36 || !inventory.getStack(slot).isOf(saleItem)) {
+                    slot = indexOfItem(inventory, saleItem);
+                }
+                if (slot < 0) {
+                    say(player, "Авто-продажа: предмет не найден в инвентаре");
+                    state = State.IDLE;
+                    timer = 10;
+                    return;
+                }
+                if (slot < 9) {
+                    sellHotbar = slot;
+                    state = State.SELL_SELECT;
+                    timer = 2;
+                } else {
+                    // Переносим предмет из основного инвентаря в 9-й слот хотбара (индекс 8).
+                    client.interactionManager.clickSlot(
+                            player.playerScreenHandler.syncId, slot, 8, SlotActionType.SWAP, player);
+                    sellHotbar = 8;
+                    state = State.SELL_SELECT;
+                    timer = ACTION_DELAY;
+                }
+            }
+
+            case SELL_SELECT -> {
+                player.getInventory().selectedSlot = sellHotbar;
+                state = State.SELL_SEND;
+                timer = 4;
+            }
+
+            case SELL_SEND -> {
+                if (saleItem == null || !player.getMainHandStack().isOf(saleItem)) {
+                    say(player, "Авто-продажа: не удалось взять предмет в руку");
+                    state = State.IDLE;
+                    timer = 10;
+                    return;
+                }
+                long sellPrice = Math.max(1L, Math.round(salePrice * (100 + AutoBuyConfig.sellPercent) / 100.0));
+                String sign = AutoBuyConfig.sellPercent > 0 ? "+" : "";
+                say(player, "Авто-продажа: выставляю за " + sellPrice + " (" + sign + AutoBuyConfig.sellPercent + "%)");
+                player.networkHandler.sendChatCommand(String.format(Locale.ROOT, SELL_COMMAND, sellPrice));
+                state = State.IDLE;
+                timer = 10;
+            }
+        }
+    }
+
+    /** Режим продажи "по клавише": по нажатию забинженной клавиши продаётся самый ранний купленный предмет. */
+    private static void handleSellKey(MinecraftClient client, ClientPlayerEntity player) {
+        int key = AutoBuyConfig.sellKey;
+        boolean down = key != GLFW.GLFW_KEY_UNKNOWN
+                && InputUtil.isKeyPressed(client.getWindow().getHandle(), key);
+        boolean pressedNow = down && !sellKeyWasDown;
+        sellKeyWasDown = down;
+
+        if (!pressedNow || !autoSell || AutoBuyConfig.sellOnBuy || state != State.IDLE) {
+            return;
+        }
+        // Не реагируем, пока открыт чат или меню мода (разрешены только окна с предметами).
+        if (client.currentScreen != null && !(client.currentScreen instanceof HandledScreen<?>)) {
+            return;
+        }
+
+        Sale sale = pendingSales.pollFirst();
+        if (sale == null) {
+            say(player, "Продавать нечего: сначала купите предмет");
+            return;
+        }
+        startSale(player, sale);
+    }
+
+    private static void startSale(ClientPlayerEntity player, Sale sale) {
+        saleItem = sale.item();
+        salePrice = sale.price();
+        saleSlot = sale.slot();
+        if (player.currentScreenHandler != player.playerScreenHandler) {
+            player.closeHandledScreen();
+        }
+        state = State.SELL_MOVE;
+        timer = ACTION_DELAY;
     }
 
     /** Обновление аукциона: нажимает кнопку "Обновить", а если её нет, заново открывает /ah. */
@@ -379,6 +477,15 @@ public class AutoTrader implements ClientModInitializer {
             }
         }
         return null;
+    }
+
+    private static int indexOfItem(PlayerInventory inventory, Item item) {
+        for (int i = 0; i < 36; i++) {
+            if (inventory.getStack(i).isOf(item)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static ItemStack[] snapshot(PlayerInventory inventory) {
