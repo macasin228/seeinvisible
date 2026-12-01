@@ -112,6 +112,11 @@ public class AutoBuyMenuScreen extends Screen {
         int listBottom = row1Y - 8;
         rows = Math.max(1, (listBottom - LIST_Y + (ROW_PITCH - CELL_H)) / ROW_PITCH);
 
+        // запоминаем талисманы и сферы из инвентаря, чтобы их можно было выбрать по отдельности
+        if (this.client != null && this.client.player != null) {
+            AutoBuyConfig.discoverFromInventory(this.client.player.getInventory());
+        }
+
         applyFilter();
     }
 
@@ -122,7 +127,7 @@ public class AutoBuyMenuScreen extends Screen {
     private void applyFilter() {
         String query = searchField == null ? "" : searchField.getText().trim().toLowerCase(Locale.ROOT);
         List<FunTimeCatalog.Entry> result = new ArrayList<>();
-        for (FunTimeCatalog.Entry entry : FunTimeCatalog.ENTRIES) {
+        for (FunTimeCatalog.Entry entry : allEntries()) {
             if (query.isEmpty() || entry.label().toLowerCase(Locale.ROOT).contains(query)) {
                 result.add(entry);
             }
@@ -130,6 +135,17 @@ public class AutoBuyMenuScreen extends Screen {
         filtered = result;
         clampPage();
         updatePageLabel();
+    }
+
+    /** Постоянный список FunTime плюс найденные на аукционе талисманы и сферы (каждый отдельно). */
+    private List<FunTimeCatalog.Entry> allEntries() {
+        List<FunTimeCatalog.Entry> list = new ArrayList<>(FunTimeCatalog.ENTRIES);
+        List<String> names = new ArrayList<>(AutoBuyConfig.discovered);
+        names.sort(String.CASE_INSENSITIVE_ORDER);
+        for (String name : names) {
+            list.add(AutoBuyConfig.foundEntry(name));
+        }
+        return list;
     }
 
     private int perPage() {
@@ -167,8 +183,10 @@ public class AutoBuyMenuScreen extends Screen {
         super.render(context, mouseX, mouseY, delta);
 
         context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 10, 0xFFFFFF);
+        String hint = "Нажмите на предмет, чтобы разрешить покупку. Выбрано: " + AutoBuyConfig.selected.size()
+                + (AutoBuyConfig.discovered.isEmpty() ? ". Талисманы и сферы появятся после просмотра /ah" : "");
         context.drawCenteredTextWithShadow(this.textRenderer,
-                Text.literal("Нажмите на предмет, чтобы разрешить его покупку. Выбрано: " + AutoBuyConfig.selected.size()),
+                Text.literal(this.textRenderer.trimToWidth(hint, this.width - 24)),
                 this.width / 2, 22, 0xAAAAAA);
 
         if (filtered.isEmpty()) {
