@@ -370,7 +370,7 @@ public class ClickGuiScreen extends Screen {
         }
 
         if (inside(mx, my, buttonX(), buttonY(), BTN_W, BTN_H)) {
-            this.client.setScreen(new com.example.seeinvisible.AutoBuyMenuScreen(this));
+            this.client.setScreen(new AutoBuyGuiScreen(this));
             return true;
         }
 
