@@ -54,6 +54,16 @@ public class AutoTrader implements ClientModInitializer {
     /** Как часто открывать закрытый аукцион (в тиках: 10 тиков = 0,5 секунды). */
     private static final int REOPEN_INTERVAL = 10;
 
+    /**
+     * Быстрая покупка: клик по лоту с зажатым Shift. На многих серверах так предмет покупается
+     * сразу, без окна подтверждения. Если сервер всё равно открывает окно подтверждения,
+     * мод мгновенно нажимает кнопку подтверждения сам.
+     */
+    private static final boolean QUICK_BUY = true;
+
+    /** Сколько тиков ждать, прежде чем считать покупку удавшейся (сервер должен поправить инвентарь). */
+    private static final int MIN_RESULT_WAIT = 6;
+
     /** Пауза между шагами продажи (в тиках, 1 тик = 0,05 секунды). */
     private static final int ACTION_DELAY = 2;
 
@@ -76,7 +86,7 @@ public class AutoTrader implements ClientModInitializer {
 
     // ===================================
 
-    private enum State { IDLE, PRE_BUY, WAIT_CONFIRM, WAIT_RESULT, SELL_MOVE, SELL_SELECT, SELL_SEND }
+    private enum State { IDLE, PRE_BUY, WAIT_RESULT, SELL_MOVE, SELL_SELECT, SELL_SEND }
 
     /** Купленный предмет, который нужно продать. */
     private record Sale(Item item, long price, int slot) {
@@ -91,7 +101,7 @@ public class AutoTrader implements ClientModInitializer {
     private static int idleTicks = 0;
     private static int purchases = 0;
     private static boolean needRefresh = true;
-    private static boolean confirmReady = false;
+    private static boolean confirmClicked = false;
 
     private static int level = START_LEVEL;
     private static int cleanStreak = 0;
@@ -266,46 +276,34 @@ public class AutoTrader implements ClientModInitializer {
                 boughtItem = target.getStack().getItem();
                 paidPrice = AuctionHighlighter.parsePrice(target.getStack());
                 lotSyncId = handler.syncId;
-                client.interactionManager.clickSlot(handler.syncId, target.id, 0, SlotActionType.PICKUP, player);
-                state = State.WAIT_CONFIRM;
+                client.interactionManager.clickSlot(handler.syncId, target.id, 0,
+                        QUICK_BUY ? SlotActionType.QUICK_MOVE : SlotActionType.PICKUP, player);
+                state = State.WAIT_RESULT;
                 waitCount = 0;
-                confirmReady = false;
+                confirmClicked = false;
                 timer = 1;
             }
 
-            case WAIT_CONFIRM -> {
+            case WAIT_RESULT -> {
                 waitCount++;
-                if (client.currentScreen instanceof HandledScreen<?> screen) {
-                    ScreenHandler handler = screen.getScreenHandler();
-                    if (handler.syncId != lotSyncId) {
-                        Slot confirm = findConfirm(handler);
+
+                // Если сервер всё же открыл окно подтверждения, сразу нажимаем кнопку подтверждения.
+                if (!confirmClicked && client.currentScreen instanceof HandledScreen<?> confirmScreen) {
+                    ScreenHandler confirmHandler = confirmScreen.getScreenHandler();
+                    if (confirmHandler.syncId != lotSyncId) {
+                        Slot confirm = findConfirm(confirmHandler);
                         if (confirm != null) {
-                            if (!confirmReady) {
-                                confirmReady = true;
-                                timer = confirmDelay();
-                                return;
-                            }
-                            // Подтверждение нажимается автоматически.
-                            client.interactionManager.clickSlot(handler.syncId, confirm.id, 0, SlotActionType.PICKUP, player);
-                            confirmReady = false;
-                            state = State.WAIT_RESULT;
+                            client.interactionManager.clickSlot(
+                                    confirmHandler.syncId, confirm.id, 0, SlotActionType.PICKUP, player);
+                            confirmClicked = true;
                             waitCount = 0;
                             timer = 1;
                             return;
                         }
                     }
                 }
-                if (waitCount >= 20) {
-                    // Окна подтверждения нет (или кнопка не найдена): ждём результат.
-                    state = State.WAIT_RESULT;
-                    waitCount = 0;
-                }
-                timer = 1;
-            }
 
-            case WAIT_RESULT -> {
-                waitCount++;
-                int slot = findGained(player.getInventory());
+                int slot = waitCount >= MIN_RESULT_WAIT ? findGained(player.getInventory()) : -1;
                 if (slot >= 0) {
                     purchases++;
                     cleanStreak++;
@@ -472,11 +470,23 @@ public class AutoTrader implements ClientModInitializer {
             if (slot.inventory instanceof PlayerInventory) {
                 continue;
             }
-            if (stack.isOf(Items.LIME_STAINED_GLASS_PANE) || stack.isOf(Items.GREEN_STAINED_GLASS_PANE)) {
+            if (isConfirmIcon(stack)) {
                 return slot;
             }
         }
         return null;
+    }
+
+    /** Зелёные предметы, которыми обычно обозначают кнопку "подтвердить". */
+    private static boolean isConfirmIcon(ItemStack stack) {
+        return stack.isOf(Items.LIME_STAINED_GLASS_PANE)
+                || stack.isOf(Items.GREEN_STAINED_GLASS_PANE)
+                || stack.isOf(Items.LIME_CONCRETE)
+                || stack.isOf(Items.GREEN_CONCRETE)
+                || stack.isOf(Items.LIME_WOOL)
+                || stack.isOf(Items.GREEN_WOOL)
+                || stack.isOf(Items.EMERALD_BLOCK)
+                || stack.isOf(Items.EMERALD);
     }
 
     private static int indexOfItem(PlayerInventory inventory, Item item) {
