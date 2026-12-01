@@ -1,5 +1,6 @@
 package com.example.seeinvisible.gui;
 
+import com.example.seeinvisible.AutoBuyConfig;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.text.Text;
@@ -10,7 +11,7 @@ public class ClickGuiScreen extends Screen {
 
     // ----- размеры и цвета -----
     private static final int W = 320;
-    private static final int H = 240;
+    private static final int H = 320;
     private static final int HEADER = 24;
     private static final int ROW_H = 28;
     private static final int LIST_TOP = 32;
@@ -25,6 +26,10 @@ public class ClickGuiScreen extends Screen {
     private static final int BTN_H = 24;
 
     private static final long ANIM_MS = 220;
+
+    // диапазон ползунка наценки AutoSell (в процентах)
+    private static final int PERCENT_MIN = -50;
+    private static final int PERCENT_MAX = 100;
 
     private static final int BG = 0xE6141418;
     private static final int ACCENT = 0xFF6C5CE7;
@@ -47,6 +52,8 @@ public class ClickGuiScreen extends Screen {
     private Module listening = null;
     private float buttonHover = 0f;
     private float closeHover = 0f;
+    private boolean listeningSellKey = false;
+    private boolean draggingSlider = false;
 
     public ClickGuiScreen() {
         super(Text.literal("ClickGUI"));
@@ -85,6 +92,8 @@ public class ClickGuiScreen extends Screen {
             closing = true;
             closeTime = System.currentTimeMillis();
             listening = null;
+            listeningSellKey = false;
+            draggingSlider = false;
             dragging = false;
         }
     }
@@ -129,6 +138,37 @@ public class ClickGuiScreen extends Screen {
 
     private int closeY() {
         return winY + 3;
+    }
+
+    // ----- блок настроек AutoSell (под списком функций) -----
+
+    private int settingsY() {
+        return winY + LIST_TOP + ModuleManager.MODULES.size() * ROW_H + 4;
+    }
+
+    private int sliderRowY() {
+        return settingsY() + 16;
+    }
+
+    private int modeRowY() {
+        return settingsY() + 40;
+    }
+
+    private int sellKeyRowY() {
+        return settingsY() + 64;
+    }
+
+    private int sliderX() {
+        return winX + 96;
+    }
+
+    private int sliderW() {
+        return W - 96 - PAD - 46;
+    }
+
+    private int percentFromMouse(int mx) {
+        float t = RenderUtil.clamp01((mx - sliderX()) / (float) sliderW());
+        return PERCENT_MIN + Math.round(t * (PERCENT_MAX - PERCENT_MIN));
     }
 
     private static boolean inside(int mx, int my, int x, int y, int w, int h) {
@@ -244,6 +284,8 @@ public class ClickGuiScreen extends Screen {
             RenderUtil.fillCircle(ctx, knobX, sy + SWITCH_H / 2, 4, RenderUtil.withAlpha(0xFFFFFFFF, p));
         }
 
+        drawSellSettings(ctx, mouseX, mouseY, p);
+
         // подсказка
         text(ctx, "ЛКМ по [КЛАВИША] - назначить, Esc/Backspace - сбросить",
                 winX + 12, winY + H - 52, 0xFF666672, p);
@@ -258,6 +300,50 @@ public class ClickGuiScreen extends Screen {
         centered(ctx, "Настроить AutoBuy GUI", bx + BTN_W / 2, by + 8, 0xFFFFFFFF, p);
     }
 
+    /** Настройки авто-продажи: наценка (ползунок), режим продажи и клавиша продажи. */
+    private void drawSellSettings(DrawContext ctx, int mouseX, int mouseY, float p) {
+        text(ctx, "Настройки AutoSell", winX + PAD, settingsY(), 0xFF9A8CFF, p);
+
+        // ползунок наценки
+        int ry = sliderRowY();
+        text(ctx, "Наценка", winX + PAD, ry + 5, 0xFFC8C8D2, p);
+        int tx = sliderX();
+        int tw = sliderW();
+        int ty = ry + 7;
+        int range = PERCENT_MAX - PERCENT_MIN;
+        float t = (AutoBuyConfig.sellPercent - PERCENT_MIN) / (float) range;
+
+        RenderUtil.fillRounded(ctx, tx, ty, tw, 4, 2, RenderUtil.withAlpha(SWITCH_OFF, p));
+        RenderUtil.fillRounded(ctx, tx, ty, Math.max(4, Math.round(t * tw)), 4, 2, RenderUtil.withAlpha(ACCENT, p));
+        int zeroX = tx + Math.round((-PERCENT_MIN) / (float) range * tw);
+        ctx.fill(zeroX, ty - 2, zeroX + 1, ty + 6, RenderUtil.withAlpha(0x88FFFFFF, p));
+        RenderUtil.fillCircle(ctx, tx + Math.round(t * tw), ty + 2, 5, RenderUtil.withAlpha(0xFFFFFFFF, p));
+
+        int percent = AutoBuyConfig.sellPercent;
+        String percentText = (percent > 0 ? "+" : "") + percent + "%";
+        text(ctx, percentText, tx + tw + 10, ry + 5, 0xFFFFFFFF, p);
+
+        // переключатель режима продажи
+        int my = modeRowY();
+        boolean hoverMode = inside(mouseX, mouseY, winX + PAD, my, W - 2 * PAD, 18);
+        RenderUtil.fillRounded(ctx, winX + PAD, my, W - 2 * PAD, 18, 4,
+                RenderUtil.withAlpha(hoverMode ? 0x44FFFFFF : 0x28FFFFFF, p));
+        centered(ctx, AutoBuyConfig.sellOnBuy
+                        ? "Режим: продажа сразу после покупки"
+                        : "Режим: продажа по забинженной клавише",
+                winX + W / 2, my + 5, 0xFFFFFFFF, p);
+
+        // клавиша продажи
+        int ky = sellKeyRowY();
+        text(ctx, "Клавиша продажи", winX + PAD, ky + 5, 0xFFC8C8D2, p);
+        int kbx = winX + W - PAD - BIND_W;
+        boolean hoverKey = inside(mouseX, mouseY, kbx, ky, BIND_W, 18);
+        int keyBg = listeningSellKey ? 0x556C5CE7 : (hoverKey ? 0x44FFFFFF : 0x28FFFFFF);
+        RenderUtil.fillRounded(ctx, kbx, ky, BIND_W, 18, 4, RenderUtil.withAlpha(keyBg, p));
+        String keyLabel = listeningSellKey ? "[...]" : "[" + ModuleManager.keyName(AutoBuyConfig.sellKey) + "]";
+        centered(ctx, keyLabel, kbx + BIND_W / 2, ky + 5, listeningSellKey ? 0xFFFFFFFF : 0xFFC8C8D2, p);
+    }
+
     // ===================== мышь =====================
 
     @Override
@@ -269,8 +355,9 @@ public class ClickGuiScreen extends Screen {
         int my = (int) mouseY;
 
         // любой клик отменяет ожидание клавиши
-        if (listening != null) {
+        if (listening != null || listeningSellKey) {
             listening = null;
+            listeningSellKey = false;
             return true;
         }
         if (button != 0) {
@@ -304,6 +391,22 @@ public class ClickGuiScreen extends Screen {
             }
         }
 
+        // настройки AutoSell: ползунок, режим, клавиша продажи
+        if (inside(mx, my, sliderX() - 6, sliderRowY(), sliderW() + 12, 18)) {
+            draggingSlider = true;
+            AutoBuyConfig.sellPercent = percentFromMouse(mx);
+            return true;
+        }
+        if (inside(mx, my, winX + PAD, modeRowY(), W - 2 * PAD, 18)) {
+            AutoBuyConfig.sellOnBuy = !AutoBuyConfig.sellOnBuy;
+            AutoBuyConfig.save();
+            return true;
+        }
+        if (inside(mx, my, winX + W - PAD - BIND_W, sellKeyRowY(), BIND_W, 18)) {
+            listeningSellKey = true;
+            return true;
+        }
+
         // перетаскивание за шапку
         if (inside(mx, my, winX, winY, W, HEADER)) {
             dragging = true;
@@ -316,6 +419,10 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double deltaX, double deltaY) {
+        if (draggingSlider && button == 0) {
+            AutoBuyConfig.sellPercent = percentFromMouse((int) mouseX);
+            return true;
+        }
         if (dragging && button == 0) {
             winX = (int) mouseX - dragOffX;
             winY = (int) mouseY - dragOffY;
@@ -328,6 +435,10 @@ public class ClickGuiScreen extends Screen {
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
         dragging = false;
+        if (draggingSlider) {
+            draggingSlider = false;
+            AutoBuyConfig.save();
+        }
         return super.mouseReleased(mouseX, mouseY, button);
     }
 
@@ -335,6 +446,18 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        // режим ожидания клавиши продажи
+        if (listeningSellKey) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_BACKSPACE) {
+                AutoBuyConfig.sellKey = GLFW.GLFW_KEY_UNKNOWN;
+            } else {
+                AutoBuyConfig.sellKey = keyCode;
+            }
+            listeningSellKey = false;
+            AutoBuyConfig.save();
+            return true;
+        }
+
         // режим ожидания клавиши для бинда
         if (listening != null) {
             if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_BACKSPACE) {
